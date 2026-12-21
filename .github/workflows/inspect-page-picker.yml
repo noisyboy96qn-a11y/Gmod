@@ -1,0 +1,66 @@
+name: Inspect page picker UI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/inspect-page-picker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Decode APK resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find . -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          echo "APK=$APK"
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "$APK" -o decoded >/dev/null
+          echo "=== RESOURCE STRING MATCHES ==="
+          grep -RniE 'Chưa chọn ảnh|chọn ảnh|No image selected|Select image' decoded/res decoded/smali* 2>/dev/null | head -n 100 || true
+          echo "=== LAYOUT FILES ==="
+          find decoded/res/layout* -type f 2>/dev/null | sort
+          echo "=== POTENTIAL PAGE / BOOKMARK / WEBVIEW LAYOUTS ==="
+          grep -RliE 'bookmark|page|webview|image|preview|website' decoded/res/layout* 2>/dev/null | head -n 100 || true
+
+      - name: Decompile DEX and locate UI code
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -o jadx.zip
+          unzip -q jadx.zip -d jadx
+          chmod +x jadx/bin/jadx
+          jadx/bin/jadx --no-res -d java-src ./*.apk >/dev/null 2>&1 || true
+          echo "=== EXACT TEXT REFERENCES ==="
+          grep -RniE 'Chưa chọn ảnh|chọn ảnh|No image selected|Select image' java-src 2>/dev/null | head -n 100 || true
+          echo "=== PAGE / BOOKMARK / GRID REFERENCES ==="
+          grep -RniE 'GridLayoutManager|setSpanCount|RecyclerView|Chưa chọn|no image|image selected|bookmark|page picker' java-src 2>/dev/null | head -n 160 || true
+
+      - name: Upload diagnostic sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-picker-diagnostics
+          path: |
+            decoded/res/layout*
+            decoded/res/values*
+            java-src
+          if-no-files-found: warn
+          retention-days: 3
