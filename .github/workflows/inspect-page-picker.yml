@@ -1,4 +1,4 @@
-name: Inspect page picker UI
+name: Build YouTube Car without QR side pane
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,44 +21,63 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Decode APK resources
+      - name: Decode and patch player layout
         shell: bash
         run: |
           set -euo pipefail
           APK="$(find . -maxdepth 1 -type f -name '*.apk' | head -n 1)"
           test -n "$APK"
-          echo "APK=$APK"
+          mkdir -p dist "$HOME/.android"
+          echo "BASE_APK=$APK"
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
           apktool d -f "$APK" -o decoded >/dev/null
-          echo "=== RESOURCE STRING MATCHES ==="
-          grep -RniE 'Chưa chọn ảnh|chọn ảnh|No image selected|Select image' decoded/res decoded/smali* 2>/dev/null | head -n 100 || true
-          echo "=== LAYOUT FILES ==="
-          find decoded/res/layout* -type f 2>/dev/null | sort
-          echo "=== POTENTIAL PAGE / BOOKMARK / WEBVIEW LAYOUTS ==="
-          grep -RliE 'bookmark|page|webview|image|preview|website' decoded/res/layout* 2>/dev/null | head -n 100 || true
+          python3 scripts/patch-player-grid.py decoded/res/layout/player.xml
+          echo "=== PATCHED LAYOUT CHECK ==="
+          grep -n -A8 -B2 'bookmark_list' decoded/res/layout/player.xml
+          echo "=== ORIGINAL SIGNING CERTIFICATE ==="
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BT/apksigner" verify --print-certs "$APK" || true
+          echo "=== PACKAGE INFO ==="
+          "$BT/aapt" dump badging "$APK" | head -n 3
 
-      - name: Decompile DEX and locate UI code
+      - name: Rebuild, align, and sign APK
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -o jadx.zip
-          unzip -q jadx.zip -d jadx
-          chmod +x jadx/bin/jadx
-          jadx/bin/jadx --no-res -d java-src ./*.apk >/dev/null 2>&1 || true
-          echo "=== EXACT TEXT REFERENCES ==="
-          grep -RniE 'Chưa chọn ảnh|chọn ảnh|No image selected|Select image' java-src 2>/dev/null | head -n 100 || true
-          echo "=== PAGE / BOOKMARK / GRID REFERENCES ==="
-          grep -RniE 'GridLayoutManager|setSpanCount|RecyclerView|Chưa chọn|no image|image selected|bookmark|page picker' java-src 2>/dev/null | head -n 160 || true
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          apktool b decoded -o dist/unsigned.apk
+          "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
+          # This CI key is a fresh test-signing key. It does not replace the
+          # private key that signed the original APK.
+          keytool -genkeypair -v \
+            -keystore "$HOME/.android/gmod-test.keystore" \
+            -storepass android -keypass android \
+            -alias gmod-test -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Gmod Test Build, OU=Android, O=Local Test, C=VN"
+          "$BT/apksigner" sign \
+            --ks "$HOME/.android/gmod-test.keystore" \
+            --ks-key-alias gmod-test \
+            --ks-pass pass:android --key-pass pass:android \
+            --out dist/YoutubeCar-v17-NoQR-FullWidth.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-NoQR-FullWidth.apk
+          {
+            echo "Base APK: YoutubeCar-v17-HideInfo-YouTubeMusic-NoWaze-UIHidden.apk"
+            echo "Patch: hide the right QR pane and expand the bookmark GridView to full width."
+            echo "Grid: existing 132dp card width and auto_fit column calculation preserved."
+            echo "Signing: this build uses a new CI test key."
+            echo "Install note: Android will not install this over an app signed with a different key. Uninstalling the previous app may erase its local data."
+          } > dist/INSTALL_NOTE.txt
 
-      - name: Upload diagnostic sources
+      - name: Upload patched APK
         uses: actions/upload-artifact@v4
         with:
-          name: page-picker-diagnostics
+          name: YoutubeCar-v17-NoQR-FullWidth
           path: |
-            decoded/res/layout*
-            decoded/res/values*
-            java-src
-          if-no-files-found: warn
-          retention-days: 3
+            dist/YoutubeCar-v17-NoQR-FullWidth.apk
+            dist/INSTALL_NOTE.txt
+          if-no-files-found: error
+          retention-days: 7
