@@ -34,6 +34,19 @@ jobs:
           chmod +x /usr/local/bin/apktool
           apktool d -f "$APK" -o decoded >/dev/null
           python3 scripts/patch-player-grid.py decoded/res/layout/player.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p = Path("decoded/res/layout/phone_home.xml")
+          s = p.read_text(encoding="utf-8")
+          old = 'android:layout_height="0"'
+          if s.count(old) != 1:
+              raise SystemExit("unexpected phone_home.xml zero-height count")
+          s = s.replace(old, 'android:layout_height="0.0dip"', 1)
+          ET.fromstring(s)
+          p.write_text(s, encoding="utf-8")
+          print("NORMALIZE_OK: Apktool zero dimension made explicit as 0.0dip.")
+          PY
           echo "=== PATCHED LAYOUT CHECK ==="
           grep -n -A8 -B2 'bookmark_list' decoded/res/layout/player.xml
           echo "=== ORIGINAL SIGNING CERTIFICATE ==="
