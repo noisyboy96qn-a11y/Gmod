@@ -136,6 +136,10 @@ def patch_browser_client(root: Path) -> None:
     )
     lines[start:end + 1] = block
 
+    # Persist BrowserClient before scanning for stale references.
+    # The earlier version checked the in-memory edits against the unchanged file.
+    write(path, "\n".join(lines) + "\n")
+
     # Remove the old static host allow/deny helper after removing its only caller.
     all_smali = list(root.glob("smali*/**/*.smali"))
     for smali in all_smali:
