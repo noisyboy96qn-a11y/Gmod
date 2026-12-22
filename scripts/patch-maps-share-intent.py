@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Patch the original Google Maps clone to receive shared location URLs."""
+"""Patch the original Google Maps clone to receive shared location URLs.
+
+Build trigger update: validate persistent signing bundle after user setup."""
 
 from pathlib import Path
 import xml.etree.ElementTree as ET
