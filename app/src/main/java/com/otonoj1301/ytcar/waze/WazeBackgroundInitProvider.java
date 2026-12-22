@@ -53,6 +53,8 @@ public final class WazeBackgroundInitProvider extends ContentProvider {
             if (manager == null) {
                 manager = new WazeBackgroundManager(activity.getApplicationContext());
                 manager.start();
+            } else {
+                manager.refresh();
             }
         }
 
