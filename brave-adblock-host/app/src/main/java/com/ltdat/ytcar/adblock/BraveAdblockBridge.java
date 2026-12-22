@@ -43,10 +43,13 @@ public final class BraveAdblockBridge {
 
     private static final Map<WebView, String> PAGE_URLS =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<WebView, String> PENDING_COSMETICS =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicLong CHECKED = new AtomicLong();
     private static final AtomicLong BLOCKED = new AtomicLong();
     private static final AtomicLong FAILED_OPEN = new AtomicLong();
     private static final AtomicLong FAST_ALLOWED = new AtomicLong();
+    private static final AtomicLong EXCEPTIONS = new AtomicLong();
     private static final Map<String, AdblockEngine.Decision> DECISION_CACHE =
             Collections.synchronizedMap(new LinkedHashMap<String, AdblockEngine.Decision>(256, 0.75f, true) {
                 @Override
@@ -72,6 +75,9 @@ public final class BraveAdblockBridge {
             Context application = context == null ? null : context.getApplicationContext();
             if (application != null) appContext = application;
             if (page != null) PAGE_URLS.put(view, page);
+            synchronized (PENDING_COSMETICS) {
+                PENDING_COSMETICS.remove(view);
+            }
             ensureInit(application);
         } catch (Throwable error) {
             Log.e(TAG, "Unable to prepare Brave engine from onPageStarted", error);
@@ -141,6 +147,7 @@ public final class BraveAdblockBridge {
 
                         engine = candidate;
                         candidate = null;
+                        flushPendingCosmetics();
                         Log.i(TAG, "BRAVE_READY: cache=" + (cacheFile.isFile() ? "available" : "not-saved")
                                 + " initMs=" + (SystemClock.elapsedRealtime() - initStarted));
                         pruneOldCaches(application.getCacheDir(), cacheFile.getName());
@@ -207,17 +214,19 @@ public final class BraveAdblockBridge {
             }
 
             String accept = null;
+            String fetchDest = null;
             Map<String, String> headers = request.getRequestHeaders();
             if (headers != null) {
                 for (Map.Entry<String, String> header : headers.entrySet()) {
                     if ("accept".equalsIgnoreCase(header.getKey())) {
                         accept = header.getValue();
-                        break;
+                    } else if ("sec-fetch-dest".equalsIgnoreCase(header.getKey())) {
+                        fetchDest = header.getValue();
                     }
                 }
             }
 
-            String type = requestType(uri, accept);
+            String type = requestType(uri, accept, fetchDest);
             String cacheKey = type + "\n" + source + "\n" + url;
             AdblockEngine.Decision decision;
             synchronized (DECISION_CACHE) {
@@ -236,6 +245,13 @@ public final class BraveAdblockBridge {
                 }
             }
             long checked = CHECKED.incrementAndGet();
+            if (decision.exception) {
+                long exceptions = EXCEPTIONS.incrementAndGet();
+                if (exceptions <= 10 || exceptions % 100 == 0) {
+                    Log.d(TAG, "BRAVE_EXCEPTION host=" + uri.getHost()
+                            + " type=" + type + " important=" + decision.important);
+                }
+            }
 
             if (decision.rewritten != null && !decision.rewritten.isEmpty()
                     && !decision.rewritten.equals(url)) {
@@ -262,7 +278,8 @@ public final class BraveAdblockBridge {
                 long blocked = BLOCKED.incrementAndGet();
                 if (blocked <= 20 || blocked % 50 == 0) {
                     Log.i(TAG, "BRAVE_BLOCKED count=" + blocked
-                            + " host=" + uri.getHost() + " type=" + type);
+                            + " host=" + uri.getHost() + " type=" + type
+                            + " important=" + decision.important);
                 }
                 return empty();
             }
@@ -270,7 +287,9 @@ public final class BraveAdblockBridge {
             if (checked % 250 == 0) {
                 Log.i(TAG, "BRAVE_STATS checked=" + checked
                         + " blocked=" + BLOCKED.get()
-                        + " failOpen=" + FAILED_OPEN.get());
+                        + " failOpen=" + FAILED_OPEN.get()
+                        + " fastAllowed=" + FAST_ALLOWED.get()
+                        + " exceptions=" + EXCEPTIONS.get());
             }
             return null;
         } catch (Throwable error) {
@@ -281,23 +300,47 @@ public final class BraveAdblockBridge {
     }
 
     public static void injectCosmetics(WebView view, String page) {
-        if (view == null || page == null || !youtube(Uri.parse(page).getHost())) return;
+        if (view == null || page == null) return;
+        if (!youtube(Uri.parse(page).getHost())) return;
+
         PAGE_URLS.put(view, page);
+        synchronized (PENDING_COSMETICS) {
+            PENDING_COSMETICS.put(view, page);
+        }
         ensureInit(appContext);
-        injectCosmeticsWhenReady(view, page, 0);
+        dispatchPendingCosmetics(view);
     }
 
-    private static void injectCosmeticsWhenReady(WebView view, String page, int attempt) {
+    // Queue cosmetics until the compiled engine is ready. This avoids repeated
+    // 250 ms UI-thread timers during cold start.
+    private static void dispatchPendingCosmetics(WebView view) {
+        if (view == null || engine == null) return;
+        String page;
+        synchronized (PENDING_COSMETICS) {
+            page = PENDING_COSMETICS.remove(view);
+        }
+        if (page != null) view.post(() -> injectCosmeticsNow(view, page));
+    }
+
+    private static void flushPendingCosmetics() {
+        Map<WebView, String> pending = new HashMap<>();
+        synchronized (PENDING_COSMETICS) {
+            pending.putAll(PENDING_COSMETICS);
+            PENDING_COSMETICS.clear();
+        }
+        for (Map.Entry<WebView, String> entry : pending.entrySet()) {
+            WebView view = entry.getKey();
+            String page = entry.getValue();
+            if (view != null && page != null) {
+                view.post(() -> injectCosmeticsNow(view, page));
+            }
+        }
+    }
+
+    private static void injectCosmeticsNow(WebView view, String page) {
         if (view == null || page == null) return;
         AdblockEngine active = engine;
-        if (active == null) {
-            if (attempt < 20) {
-                view.postDelayed(() -> injectCosmeticsWhenReady(view, page, attempt + 1), 250L);
-            } else {
-                Log.w(TAG, "Cosmetic injection skipped: Brave engine not ready");
-            }
-            return;
-        }
+        if (active == null) return;
 
         String current;
         synchronized (PAGE_URLS) {
@@ -333,17 +376,33 @@ public final class BraveAdblockBridge {
 
     private static boolean isFastPathYoutubeInfrastructure(Uri uri) {
         String host = uri.getHost();
-        if (host(host, "googlevideo.com")
-                || host(host, "ytimg.com")
-                || host(host, "youtubei.googleapis.com")) {
+        if (host(host, "googlevideo.com")) {
+            // Normal playback segments and in-stream ads share this CDN.
+            // Blocking it at request level can stall otherwise valid video.
             return true;
         }
-        if (!host(host, "youtube.com")) return false;
 
         String path = uri.getPath();
-        if (path == null) return false;
+        if (host(host, "ytimg.com")) {
+            // Only bypass known static player assets and video thumbnails.
+            // Other ytimg requests remain eligible for Brave filtering.
+            return path != null && (path.startsWith("/yts/")
+                    || path.startsWith("/vi/")
+                    || path.startsWith("/vi_webp/")
+                    || path.startsWith("/an_webp/")
+                    || path.startsWith("/sb/"));
+        }
 
-        // Keep YouTube ad and measurement endpoints under Brave filtering.
+        if (host(host, "youtubei.googleapis.com")) {
+            // Do not bypass the entire API host; preserve only core playback data.
+            return "/youtubei/v1/player".equals(path)
+                    || "/youtubei/v1/next".equals(path)
+                    || "/youtubei/v1/browse".equals(path);
+        }
+
+        if (!host(host, "youtube.com") || path == null) return false;
+
+        // Ad and measurement endpoints always remain under Brave evaluation.
         if (path.startsWith("/pagead/")
                 || path.startsWith("/ptracking")
                 || path.startsWith("/api/stats/ads")
@@ -352,8 +411,6 @@ public final class BraveAdblockBridge {
             return false;
         }
 
-        // Fast-path only the player and watch-data endpoints; third-party
-        // ad networks and YouTube's known ad endpoints still go through rules.
         return path.startsWith("/youtubei/v1/player")
                 || path.startsWith("/youtubei/v1/next")
                 || path.startsWith("/youtubei/v1/browse")
@@ -370,27 +427,44 @@ public final class BraveAdblockBridge {
                 || host.toLowerCase(java.util.Locale.ROOT).endsWith("." + domain));
     }
 
-    private static String requestType(Uri uri, String accept) {
-        // YouTube media URLs commonly have no file extension; MIME is carried
-        // in the "mime" query parameter instead.
+    private static String requestType(Uri uri, String accept, String fetchDest) {
+        // Prefer Chromium's explicit destination, then MIME/Accept and URL hints.
         String mime = uri.getQueryParameter("mime");
         if (mime != null) {
             String value = mime.toLowerCase(java.util.Locale.ROOT);
             if (value.startsWith("video/") || value.startsWith("audio/")) return "media";
         }
 
+        String dest = fetchDest == null ? "" : fetchDest.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (dest) {
+            case "script": return "script";
+            case "style": return "stylesheet";
+            case "image": return "image";
+            case "font": return "font";
+            case "audio":
+            case "video":
+            case "track": return "media";
+            case "iframe":
+            case "frame": return "subdocument";
+            case "document": return "document";
+            case "empty": return "xmlhttprequest";
+        }
+
         String accepted = accept == null ? "" : accept.toLowerCase(java.util.Locale.ROOT);
-        if (accepted.contains("javascript")) return "script";
+        if (accepted.contains("font/") || accepted.contains("woff") || accepted.contains("/opentype")) return "font";
+        if (accepted.contains("javascript") || accepted.contains("ecmascript")) return "script";
         if (accepted.contains("text/css")) return "stylesheet";
         if (accepted.contains("image/")) return "image";
         if (accepted.contains("video/") || accepted.contains("audio/")) return "media";
-        if (accepted.contains("json") || accepted.contains("xml")) return "xmlhttprequest";
+        if (accepted.contains("json") || accepted.contains("xml") || accepted.contains("form-urlencoded")) return "xmlhttprequest";
+        if (accepted.contains("text/html")) return "subdocument";
 
         String path = uri.getLastPathSegment() == null
                 ? "" : uri.getLastPathSegment().toLowerCase(java.util.Locale.ROOT);
-        if (path.endsWith(".js")) return "script";
+        if (path.endsWith(".js") || path.endsWith(".mjs")) return "script";
         if (path.endsWith(".css")) return "stylesheet";
-        if (path.matches(".*\\.(png|jpg|jpeg|gif|webp|svg|avif)$")) return "image";
+        if (path.matches(".*\\.(png|jpg|jpeg|gif|webp|svg|avif|bmp|ico)$")) return "image";
+        if (path.matches(".*\\.(woff|woff2|ttf|otf|eot)$")) return "font";
         if (path.matches(".*\\.(mp4|webm|m3u8|mp3|ogg|wav|m4a)$")) return "media";
         return "other";
     }

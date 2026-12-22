@@ -1,4 +1,4 @@
-name: Build YouTubeCar v18.5 - Faster Video Start
+name: Build YouTubeCar v18.6 - Brave Adblock Optimized
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
           test -s brave-adblock-host/app/src/main/jniLibs/armeabi-v7a/libadblock_ffi.so
           readelf -Ws brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so | grep -F 'Java_org_mlm_adblock_AdblockEngine_nativeCreate' | tee dist/BRAVE_NATIVE_EXPORTS.txt
           echo "BRAVE_AAR_CLASSES_ASSETS_AND_NATIVE_ABIS_EXTRACTED"
-      - name: Download Brave default and Vietnamese filter lists
+      - name: Download Brave default, privacy, first-party, and Vietnamese filter lists
         shell: bash
         run: |
           set -euo pipefail
@@ -157,7 +157,7 @@ jobs:
           python3 -m pip install --quiet Pillow
           python3 scripts/patch-youtubecar-v17-personal.py decoded assets/donate-avatar.jpg
           echo "ORIGINAL_WAZE_AND_MEDIA_INTEGRATIONS_PRESERVED"
-      - name: Replace Auto Skip Ads with Brave engine
+      - name: Patch Brave Adblock hooks; retain Auto Skip Ads fallback
         shell: bash
         run: |
           set -euo pipefail
@@ -177,8 +177,8 @@ jobs:
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           "$BT/aapt" dump badging dist/merged-unsigned.apk > dist/APK_BADGING.txt
           grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
-          grep -F "versionCode='23'" dist/APK_BADGING.txt
-          grep -F "versionName='0.1.7'" dist/APK_BADGING.txt
+          grep -F "versionCode='24'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.8'" dist/APK_BADGING.txt
           grep -F "sdkVersion:'26'" dist/APK_BADGING.txt
           unzip -l dist/merged-unsigned.apk | grep -F "lib/arm64-v8a/libadblock_ffi.so"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
@@ -226,18 +226,18 @@ jobs:
             --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
             --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
             --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
-            --out dist/YoutubeCar-v18.5-Brave-FastStart.apk dist/aligned.apk
+            --out dist/YoutubeCar-v18.6-Brave-Adblock-Optimized.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs \
-            dist/YoutubeCar-v18.5-Brave-FastStart.apk | tee dist/SIGNING_CERTIFICATE.txt
-          sha256sum dist/YoutubeCar-v18.5-Brave-FastStart.apk > dist/SHA256SUMS.txt
+            dist/YoutubeCar-v18.6-Brave-Adblock-Optimized.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v18.6-Brave-Adblock-Optimized.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Version: 0.1.7 / versionCode 23
-          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through a minimal Java JNI bridge. The original in-player Auto Skip Ads JavaScript routine, including mute/seek and skip-button detection, remains enabled as a fallback for in-stream ads not blocked by network rules. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
+          Version: 0.1.8 / versionCode 24
+          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through a minimal Java JNI bridge. The original in-player Auto Skip Ads JavaScript routine is unchanged and remains only as a fallback for in-stream ads that cannot safely be blocked at the network layer. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
           Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
-          Filter lists: Brave Default Adblock Filters plus the Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
-          Minimum Android version: 8.0 (API 26). Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is prewarmed before page subresources; shouldInterceptRequest avoids all WebView method calls on its background thread; Googlevideo media requests are allowed to preserve video playback; Auto Skip Ads and page cleanup use event-driven player/DOM observers rather than 250 ms full-page polling; compiled Brave filters are cached on-device by filter-list SHA-256; request decisions use a bounded 1024-entry cache; critical YouTube player API/player JS/thumbnail hosts use a fast path; YouTube ad and measurement paths remain Brave-filtered; startup request does not wait for engine initialization; slow filter checks are logged.
+          Filter lists: Brave Default Adblock Filters, Brave Default Privacy Filters, Brave First Party Adblock Filters, and Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
+          Minimum Android version: 8.0 (API 26). Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is prewarmed before page subresources; shouldInterceptRequest avoids all WebView method calls on its background thread; Googlevideo media requests remain on a playback fast-path because normal segments and in-stream ads share the CDN; ytimg fast-path is restricted to known static assets and thumbnails; youtubei.googleapis.com fast-path is restricted to core player/next/browse endpoints; other YouTube infrastructure requests are evaluated by Brave; request types use Sec-Fetch-Dest, MIME, Accept, and file-extension hints; filter rules include Brave Default Adblock, Privacy, First Party, and Vietnamese regional lists; cosmetics queue until the engine is ready without repeated 250 ms UI polling; compiled Brave filters are cached on-device by filter-list SHA-256; request decisions use a bounded 1024-entry cache; startup requests do not wait for engine initialization; slow checks, exceptions, and important-rule blocks are logged. Auto Skip Ads remains unchanged as a fallback.
           Installation: signed with the existing YTCar signing key; install as an update without uninstalling the previous personal build.
           Test note: network blocking and cosmetic filtering are integrated; YouTube in-stream ad removal still requires real-device verification because YouTube changes ad delivery frequently.
           EOF
@@ -246,10 +246,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/YoutubeCar-v18.5-Brave-FastStart.apk ./YoutubeCar-v18.5-Brave-FastStart.apk
+          cp dist/YoutubeCar-v18.6-Brave-Adblock-Optimized.apk ./YoutubeCar-v18.6-Brave-Adblock-Optimized.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add YoutubeCar-v18.5-Brave-FastStart.apk
+          git add YoutubeCar-v18.6-Brave-Adblock-Optimized.apk
           if ! git diff --cached --quiet; then
             git commit -m "Build YouTubeCar v18 Brave Adblock experimental APK"
             git push origin HEAD:feature/youtubecar-brave-adblock
@@ -257,9 +257,9 @@ jobs:
       - name: Upload signed APK and diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v18.5-Brave-FastStart
+          name: YoutubeCar-v18.6-Brave-Adblock-Optimized
           path: |
-            dist/YoutubeCar-v18.5-Brave-FastStart.apk
+            dist/YoutubeCar-v18.6-Brave-Adblock-Optimized.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/SOURCE_SHA256SUMS.txt

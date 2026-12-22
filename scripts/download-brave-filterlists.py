@@ -14,6 +14,11 @@ from urllib.request import Request, urlopen
 CATALOG_URL = "https://raw.githubusercontent.com/brave/adblock-resources/master/filter_lists/list_catalog.json"
 USER_AGENT = "YTCar-BraveAdblock/1.0 (Android WebView adblock integration)"
 MAX_LIST_BYTES = 30 * 1024 * 1024
+REQUIRED_COMPONENTS = (
+    ("default", "Brave Default Adblock Filters"),
+    ("4D715457-307C-4383-8873-73A2FD263F71", "Brave Default Privacy Filters"),
+    ("E99CBD02-FFD1-4651-9BDD-6A9ED7B87819", "Brave First Party Adblock Filters"),
+)
 
 
 def fetch(url: str, attempts: int = 3) -> bytes:
@@ -43,17 +48,25 @@ def main() -> None:
     output_sources = Path(sys.argv[2])
     catalog = json.loads(fetch(CATALOG_URL).decode("utf-8"))
 
-    default_entry = next((item for item in catalog if item.get("uuid") == "default"), None)
-    if not default_entry:
-        raise SystemExit("Brave default filter-list entry not found in list_catalog.json")
+    by_uuid = {str(item.get("uuid", "")).upper(): item for item in catalog}
+    entries = []
+    for component_uuid, expected_title in REQUIRED_COMPONENTS:
+        entry = by_uuid.get(component_uuid.upper())
+        if entry is None:
+            raise SystemExit(f"Required Brave component missing from catalog: {expected_title}")
+        if entry.get("default_enabled") is not True:
+            raise SystemExit(f"Brave component is no longer default-enabled: {expected_title}")
+        entries.append(entry)
 
-    entries = [default_entry]
-    vietnamese_entry = next(
-        (item for item in catalog if "vi" in [str(lang).lower() for lang in item.get("langs", [])]),
-        None,
-    )
-    if vietnamese_entry:
-        entries.append(vietnamese_entry)
+    # Include all current Vietnamese regional components, not just the first match.
+    vietnamese_entries = [
+        item for item in catalog
+        if any(str(lang).lower().split("-")[0] == "vi" for lang in item.get("langs", []))
+        and item not in entries
+    ]
+    if not vietnamese_entries:
+        raise SystemExit("Vietnamese regional adblock list not found in Brave catalog")
+    entries.extend(vietnamese_entries)
 
     sources: list[tuple[str, str]] = []
     seen_urls: set[str] = set()
@@ -65,15 +78,20 @@ def main() -> None:
                 seen_urls.add(url)
                 sources.append((title, url))
 
-    if len(sources) < 10:
-        raise SystemExit(f"Unexpectedly small Brave filter catalog: {len(sources)} sources")
+    if len(sources) < 20:
+        raise SystemExit(f"Unexpectedly small Brave filter bundle: {len(sources)} sources; a required component may be incomplete")
 
     output_filters.parent.mkdir(parents=True, exist_ok=True)
     all_rules: list[str] = []
     source_report = [
         "YTCar Brave Adblock filter sources",
         "Primary catalog: " + CATALOG_URL,
-        "Lists: Brave Default Adblock Filters plus Vietnamese website ad blocker when present",
+        "Components selected from Brave's live catalog:",
+        *[
+            f"    - {entry.get('title', entry.get('uuid'))} (uuid={entry.get('uuid')}, default_enabled={entry.get('default_enabled', False)})"
+            for entry in entries
+        ],
+        "Regional language: Vietnamese (all catalog entries tagged vi)",
         "",
     ]
 

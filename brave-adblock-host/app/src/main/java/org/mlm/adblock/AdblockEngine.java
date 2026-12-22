@@ -25,7 +25,7 @@ public final class AdblockEngine implements AutoCloseable {
  public Decision check(String u,String s,String t){
   if(closed||ptr==0)return Decision.allow();
   try{String j=nativeCheckNetworkUrls(ptr,u,s,t);if(j==null||j.isEmpty())return Decision.allow();JSONObject o=new JSONObject(j);
-   return new Decision(o.optBoolean("matched"),o.isNull("redirect")?null:o.optString("redirect"),o.isNull("rewritten_url")?null:o.optString("rewritten_url"));
+   return new Decision(o.optBoolean("matched"),o.isNull("redirect")?null:o.optString("redirect"),o.isNull("rewritten_url")?null:o.optString("rewritten_url"),o.optBoolean("important"),o.optBoolean("exception"));
   }catch(Throwable x){Log.w(TAG,"Network check failed open",x);return Decision.allow();}
  }
  public Cosmetics cosmetics(String u){
@@ -71,9 +71,9 @@ public final class AdblockEngine implements AutoCloseable {
  private void open(){if(closed||ptr==0)throw new IllegalStateException("Engine closed");}
  public synchronized void close(){if(!closed&&ptr!=0){nativeDestroy(ptr);ptr=0;closed=true;}}
  public static final class Decision{
-  public final boolean matched;public final String redirect,rewritten;
-  Decision(boolean m,String r,String w){matched=m;redirect=r;rewritten=w;}
-  static Decision allow(){return new Decision(false,null,null);}
+  public final boolean matched,important,exception;public final String redirect,rewritten;
+  Decision(boolean m,String r,String w,boolean i,boolean x){matched=m;redirect=r;rewritten=w;important=i;exception=x;}
+  static Decision allow(){return new Decision(false,null,null,false,false);}
  }
  public static final class Cosmetics{
   public final String css,js;Cosmetics(String c,String j){css=c;js=j;}

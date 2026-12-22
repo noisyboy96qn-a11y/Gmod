@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "23")
-    manifest.set(ANDROID + "versionName", "0.1.7")
+    manifest.set(ANDROID + "versionCode", "24")
+    manifest.set(ANDROID + "versionName", "0.1.8")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -359,7 +359,7 @@ def patch_browser_client(root: Path) -> None:
         fail("old ad interceptor reference remains after patch")
 
     write(path, "\n".join(lines) + "\n")
-    print("PATCH_OK: WebView requests route through prewarmed Brave engine without reading WebView state on background threads; Googlevideo requests are evaluated by adblock-rust; cosmetics are limited to YouTube pages")
+    print("PATCH_OK: prewarmed Brave request filtering; Googlevideo playback fast-path retained; YouTube image/API fast-paths narrowed; cosmetics limited to YouTube pages")
 
 
 def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
@@ -421,7 +421,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.7; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven with no document-wide duplicate ad scan")
+    print("PATCH_OK: package preserved; version 0.1.8; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven with no document-wide duplicate ad scan")
 
 
 if __name__ == "__main__":
