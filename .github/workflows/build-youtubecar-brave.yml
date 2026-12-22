@@ -43,7 +43,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install "platforms;android-37"
+          sdkmanager --install "platforms;android-36"
+      - name: Extract the published Brave wrapper AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p brave-adblock-host/app/libs brave-adblock-host/app/src/main/jniLibs brave-adblock-host/app/src/main/assets/adblock
+          AAR_URL="https://repo.maven.apache.org/maven2/io/github/mlm-games/adblock/0.1.3/adblock-0.1.3.aar"
+          curl -fL --retry 3 "$AAR_URL" -o "$RUNNER_TEMP/brave-adblock.aar"
+          unzip -l "$RUNNER_TEMP/brave-adblock.aar" | tee dist/BRAVE_AAR_CONTENTS.txt
+          unzip -q "$RUNNER_TEMP/brave-adblock.aar" -d "$RUNNER_TEMP/brave-aar"
+          test -s "$RUNNER_TEMP/brave-aar/classes.jar"
+          test -s "$RUNNER_TEMP/brave-aar/assets/adblock/resources.json"
+          cp "$RUNNER_TEMP/brave-aar/classes.jar" brave-adblock-host/app/libs/adblock-classes.jar
+          cp "$RUNNER_TEMP/brave-aar/assets/adblock/resources.json" brave-adblock-host/app/src/main/assets/adblock/resources.json
+          for abi_dir in "$RUNNER_TEMP"/brave-aar/jni/*; do
+            [[ -d "$abi_dir" ]] || continue
+            abi="$(basename "$abi_dir")"
+            mkdir -p "brave-adblock-host/app/src/main/jniLibs/$abi"
+            cp "$abi_dir"/libadblock_ffi.so "brave-adblock-host/app/src/main/jniLibs/$abi/"
+          done
+          test -s brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so
+          test -s brave-adblock-host/app/src/main/jniLibs/armeabi-v7a/libadblock_ffi.so
+          echo "BRAVE_AAR_CLASSES_ASSETS_AND_NATIVE_ABIS_EXTRACTED"
       - name: Download Brave default and Vietnamese filter lists
         shell: bash
         run: |
