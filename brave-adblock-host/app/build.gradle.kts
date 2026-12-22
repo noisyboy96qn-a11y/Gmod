@@ -28,4 +28,7 @@ android {
 
 dependencies {
     implementation(files("libs/adblock-classes.jar"))
+    // Required at runtime by the upstream Kotlin wrapper; Java source avoids
+    // compiling against the wrapper's newer Kotlin metadata.
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.10")
 }

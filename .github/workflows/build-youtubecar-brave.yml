@@ -65,6 +65,15 @@ jobs:
           done
           test -s brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so
           test -s brave-adblock-host/app/src/main/jniLibs/armeabi-v7a/libadblock_ffi.so
+          javap -classpath brave-adblock-host/app/libs/adblock-classes.jar -public \
+            org.mlm.adblock.AdblockEngine \
+            'org.mlm.adblock.AdblockEngine$Companion' \
+            org.mlm.adblock.RequestTypeMapper \
+            org.mlm.adblock.BlockDecision \
+            org.mlm.adblock.CosmeticResources \
+            | tee dist/BRAVE_JAVA_API.txt
+          grep -F "create()" dist/BRAVE_JAVA_API.txt
+          grep -F "from(android.net.Uri" dist/BRAVE_JAVA_API.txt
           echo "BRAVE_AAR_CLASSES_ASSETS_AND_NATIVE_ABIS_EXTRACTED"
       - name: Download Brave default and Vietnamese filter lists
         shell: bash
@@ -192,7 +201,7 @@ jobs:
           Source: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
           Version: 0.1.2 / versionCode 18
-          Change: replaced legacy Auto Skip Ads and its small hard-coded Google-domain blocker with Brave adblock-rust 0.13.x through an Android JNI wrapper.
+          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through an Android JNI wrapper. The original in-player Auto Skip Ads JavaScript routine, including mute/seek and skip-button detection, remains enabled as a fallback for in-stream ads not blocked by network rules. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
           Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
           Filter lists: Brave Default Adblock Filters plus the Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
           Minimum Android version: 8.0 (API 26), required by the JNI wrapper. Existing Android 16 phone is supported.
@@ -223,6 +232,7 @@ jobs:
             dist/SOURCE_SHA256SUMS.txt
             dist/SIGNING_CERTIFICATE.txt
             dist/APK_BADGING.txt
+            dist/BRAVE_JAVA_API.txt
             assets/adblock/FILTER_SOURCES.txt
           if-no-files-found: error
           retention-days: 30

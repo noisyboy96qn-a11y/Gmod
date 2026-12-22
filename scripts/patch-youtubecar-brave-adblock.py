@@ -66,69 +66,36 @@ def patch_player_bridge(root: Path) -> None:
     path = root / "assets/player-bridge.js"
     script = read(path)
 
-    script = replace_exact(
-        script,
-        "    var wasAdMuted = false;\n",
-        "",
-        "legacy ad mute state",
+    # Hybrid design: leave the original automatic Skip Ads routine untouched.
+    # It remains active only as the fallback when network/cosmetic filtering
+    # cannot prevent an in-stream ad from appearing.
+    required_fallback_tokens = (
+        "var wasAdMuted = false;",
+        "function handleYoutubeAds()",
+        "handleYoutubeAds();",
+        "ytp-ad-skip-button",
+        "ytp-ad-overlay-container",
     )
-
-    script, count = re.subn(
-        r"    function handleYoutubeAds\(\) \{\n.*?\n    \}\n\n",
-        "",
-        script,
-        count=1,
-        flags=re.S,
-    )
-    if count != 1:
-        fail(f"legacy handleYoutubeAds function not found uniquely ({count})")
-
-    script, count = re.subn(
-        r"    if \(!wasAdMuted\) \{\n"
-        r"      var v = document\.querySelector\('video'\);\n"
-        r"      if \(v && v\.muted\) \{\n"
-        r"        try \{ v\.muted = false; \} catch \(e\) \{\}\n"
-        r"      \}\n"
-        r"    \}",
-        "    var v = document.querySelector('video');\n"
-        "    if (v && v.muted) {\n"
-        "      try { v.muted = false; } catch (e) {}\n"
-        "    }",
-        script,
-        count=1,
-    )
-    if count != 1:
-        fail(f"legacy ad-mute guard not found uniquely ({count})")
-
-    script = replace_exact(script, "      handleYoutubeAds();\n", "", "legacy ad skip timer")
-
-    ad_css = next(
-        (
-            line for line in script.splitlines()
-            if "ytm-promoted-sparkles-web-renderer" in line
-            and ".ytp-ad-overlay-container" in line
-        ),
-        None,
-    )
-    if ad_css is None:
-        fail("legacy YouTube ad-hiding CSS line not found")
-    script = replace_exact(script, ad_css + "\n", "", "legacy YouTube ad CSS")
+    for token in required_fallback_tokens:
+        if token not in script:
+            fail(f"legacy Skip Ads fallback not found; missing: {token}")
 
     script = replace_exact(
         script,
         "// --- YTCar Mod: YouTube AdBlock, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
-        "// --- YTCar Mod: Brave Adblock, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
+        "// --- YTCar Mod: Brave Adblock + Legacy Skip Ads Fallback, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
         "adblock enhancement header",
     )
 
-    for obsolete in ("handleYoutubeAds", "wasAdMuted", "skipBtns", "ytp-ad-skip-button"):
-        if obsolete in script:
-            fail(f"legacy Auto Skip Ads code remains: {obsolete}")
-    if "advertisement: !!document.querySelector('.ad-showing')" not in script:
-        fail("YouTube ad-state reporting was unintentionally removed")
-    write(path, script)
-    print("PATCH_OK: legacy Auto Skip Ads, ad mute/seek and static YouTube ad CSS removed")
+    # Verify that network-level legacy ad blocking is not confused with the
+    # JavaScript Skip Ads fallback. The old request interceptor is replaced in
+    # BrowserClient below; the in-player skip button/mute/seek fallback stays.
+    for token in ("function handleYoutubeAds()", "handleYoutubeAds();", "wasAdMuted"):
+        if token not in script:
+            fail(f"legacy Skip Ads fallback was unexpectedly removed: {token}")
 
+    write(path, script)
+    print("PATCH_OK: Brave is the primary request/cosmetic engine; original Auto Skip Ads fallback is preserved")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
