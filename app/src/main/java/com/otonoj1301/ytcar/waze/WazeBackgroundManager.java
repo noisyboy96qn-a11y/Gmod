@@ -75,10 +75,15 @@ final class WazeBackgroundManager implements ServiceConnection,
     }
 
     void start() {
+        refresh();
+    }
+
+    void refresh() {
         worker.post(new Runnable() {
             @Override public void run() {
                 if (closed || !isAutoStartEnabled()) return;
-                bindSelectedHost();
+                if (bound && rawBinder != null) syncBackgroundSession();
+                else bindSelectedHost();
             }
         });
     }
