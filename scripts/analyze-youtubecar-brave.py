@@ -1,61 +1,52 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import re, sys
+import re, subprocess, sys
 
 root = Path(sys.argv[1])
 out = Path(sys.argv[2])
-lines = []
+parts = []
 
-def add(title, body):
-    lines.append("\n### " + title + "\n")
-    lines.extend(body if isinstance(body, list) else [str(body)])
+def put(title, value):
+    parts.append("\n===== " + title + " =====\n")
+    parts.append(value if value.endswith("\n") else value + "\n")
 
-manifest = root / "AndroidManifest.xml"
-add("PACKAGE / MANIFEST", manifest.read_text(errors="replace") if manifest.exists() else "MISSING")
+apk = Path("YoutubeCar-v17 (1).apk")
+for cmd in [["aapt","dump","badging",str(apk)]]:
+    try: put("APK BADGING", subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT))
+    except Exception as e: put("APK BADGING ERROR", str(e))
 
-smali_roots = list(root.glob("smali*"))
-smali_files = [p for base in smali_roots for p in base.rglob("*.smali")]
-patterns = re.compile(r"skip.?ads?|skipAd|ad.?skip|skip.?ad|advertis|youtube.?ad|ad.?block|adsbygoogle|doubleclick|googlevideo|onPageFinished|shouldInterceptRequest|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient", re.I)
-for title, files in [
-    ("SMALI MATCHES", smali_files),
-    ("WEBVIEW / BROWSER CLASSES", [p for p in smali_files if re.search(r"WebView|Browser|Player|Activity|Ad", str(p), re.I)]),
+for rel in [
+    "assets/player-bridge.js",
+    "smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali",
+    "smali/com/otonoj1301/ytcar/ui/PlaybackWebView.smali",
 ]:
-    matches=[]
-    for p in files:
-        try: text=p.read_text(errors="replace")
-        except Exception: continue
-        if title == "SMALI MATCHES":
-            for i,line in enumerate(text.splitlines(),1):
-                if patterns.search(line):
-                    matches.append(f"{p.relative_to(root)}:{i}: {line.strip()[:350]}")
+    p=root/rel
+    if p.exists():
+        data=p.read_text(errors="replace")
+        put(rel + f" ({len(data)} chars)", data[:350000])
+    else:
+        put(rel, "NOT FOUND")
+
+# Show full Smali method blocks around existing host-based block and ad-skip logic.
+for p in root.glob("smali*/com/otonoj1301/ytcar/**/*.smali"):
+    try: data=p.read_text(errors="replace")
+    except Exception: continue
+    if not re.search(r"doubleclick|skip.?ads?|skipAd|ad.?skip|adsbygoogle|googlevideo", data, re.I):
+        continue
+    ls=data.splitlines()
+    i=0
+    while i < len(ls):
+        if ls[i].startswith(".method "):
+            j=next((k for k in range(i+1,len(ls)) if ls[k]==".end method"),None)
+            if j is None: break
+            block="\n".join(ls[i:j+1])
+            if re.search(r"doubleclick|skip.?ads?|skipAd|ad.?skip|adsbygoogle|googlevideo",block,re.I):
+                put(f"{p.relative_to(root)} METHOD {ls[i]}",block[:50000])
+            i=j+1
         else:
-            if re.search(r"WebView|WebViewClient|WebChromeClient|shouldInterceptRequest|onPageFinished|evaluateJavascript|loadUrl", text, re.I):
-                methods=[x.strip() for x in text.splitlines() if x.startswith(".method ")]
-                matches.append(f"{p.relative_to(root)} :: " + " | ".join(methods[:30]))
-    add(title, matches[:2500] or ["(no matches)"])
-
-for sub in ["assets", "res/raw", "res/xml", "res/values"]:
-    base=root/sub
-    if not base.exists(): continue
-    matches=[]
-    for p in base.rglob("*"):
-        if not p.is_file() or p.stat().st_size>4_000_000: continue
-        try: txt=p.read_text(errors="replace")
-        except Exception: continue
-        if patterns.search(txt):
-            for i,line in enumerate(txt.splitlines(),1):
-                if patterns.search(line):
-                    matches.append(f"{p.relative_to(root)}:{i}: {line.strip()[:350]}")
-    add("RESOURCE MATCHES " + sub, matches[:1500] or ["(no matches)"])
-
-add("COUNTS", [
-    f"smali roots: {len(smali_roots)}",
-    f"smali files: {len(smali_files)}",
-    f"JS/HTML files: {sum(1 for p in root.rglob('*') if p.is_file() and p.suffix.lower() in {'.js','.html','.htm'})}",
-])
+            i+=1
 
 out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text("\n".join(lines), encoding="utf-8")
-print(f"ANALYSIS_REPORT={out}")
-print(f"SMALI_FILES={len(smali_files)}")
-print(f"REPORT_BYTES={out.stat().st_size}")
+out.write_text("\n".join(parts), encoding="utf-8")
+print(f"INTERNAL_REPORT={out}")
+print(f"INTERNAL_REPORT_BYTES={out.stat().st_size}")
