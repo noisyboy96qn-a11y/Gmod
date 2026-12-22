@@ -71,20 +71,20 @@ jobs:
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           apktool b decoded -o dist/unsigned.apk
-          MAX_DEX="$(python3 - <<'PY'
-          import re, zipfile
-          path='YoutubeCar-v17 (1).apk'
-          nums=[]
-          with zipfile.ZipFile(path) as z:
-              for name in z.namelist():
-                  m=re.fullmatch(r'classes(\\d*)\\.dex',name)
-                  if m:
-                      nums.append(int(m.group(1) or '1'))
-          if not nums:
-              raise SystemExit('No classes*.dex found in the base APK')
-          print(max(nums))
-          PY
-          )"
+          MAX_DEX=1
+          for DIR in decoded/smali*; do
+            [ -d "$DIR" ] || continue
+            NAME="$(basename "$DIR")"
+            if [ "$NAME" = "smali" ]; then
+              N=1
+            elif [[ "$NAME" =~ ^smali_classes([0-9]+)$ ]]; then
+              N="${BASH_REMATCH[1]}"
+            else
+              continue
+            fi
+            if [ "$N" -gt "$MAX_DEX" ]; then MAX_DEX="$N"; fi
+          done
+          [ "$MAX_DEX" -ge 1 ]
           NEXT_DEX=$((MAX_DEX + 1))
           DEX_NAME="classes${NEXT_DEX}.dex"
           mkdir -p work/inject
