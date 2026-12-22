@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "25")
-    manifest.set(ANDROID + "versionName", "0.1.9")
+    manifest.set(ANDROID + "versionCode", "26")
+    manifest.set(ANDROID + "versionName", "0.1.10")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -145,6 +145,107 @@ def patch_player_bridge(root: Path) -> None:
 '''
     script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
 
+    # Re-plan the status timer when playback state changes. Playback keeps its
+    # one-second position refresh; paused/idle pages no longer run a one-second
+    # DOM scan/report loop.
+    old_media_events = r'''      ['play', 'playing'].forEach(function (event) { v.addEventListener(event, function () {
+        if (background) { if (!v.paused) v.pause(); return; }
+        if (fullView && fullVideo && v !== fullVideo && !navigationPending) {
+          if (!v.paused) v.pause();
+          return;
+        }
+        if (facebookReels() && !navigationPending && viewAnchor && Date.now() < viewAnchor.until &&
+            v !== viewAnchor.video) { if (!v.paused) v.pause(); return; }
+        if (v === activeVideo || v === preferredVideo || naturalLayout(function () { return area(v) > 0; })) {
+          preferredVideo = v;
+          starts.set(v, ++sequence);
+        }
+        report();
+      }); });
+      ['pause', 'ended', 'durationchange', 'loadedmetadata', 'seeked', 'ratechange', 'emptied']
+        .forEach(function (event) { v.addEventListener(event, report); });'''
+    new_media_events = r'''      ['play', 'playing'].forEach(function (event) { v.addEventListener(event, function () {
+        if (background) { if (!v.paused) v.pause(); return; }
+        if (fullView && fullVideo && v !== fullVideo && !navigationPending) {
+          if (!v.paused) v.pause();
+          return;
+        }
+        if (facebookReels() && !navigationPending && viewAnchor && Date.now() < viewAnchor.until &&
+            v !== viewAnchor.video) { if (!v.paused) v.pause(); return; }
+        if (v === activeVideo || v === preferredVideo || naturalLayout(function () { return area(v) > 0; })) {
+          preferredVideo = v;
+          starts.set(v, ++sequence);
+        }
+        report();
+        schedulePoll();
+      }); });
+      ['pause', 'ended', 'durationchange', 'loadedmetadata', 'seeked', 'ratechange', 'emptied']
+        .forEach(function (event) {
+          v.addEventListener(event, function () {
+            report();
+            schedulePoll();
+          });
+        });'''
+    script = replace_exact(script, old_media_events, new_media_events, "adaptive media event scheduling")
+
+    old_scan_schedule = r'''  function scheduleScan() {
+    navigationDirty = true;
+    if (scanTimer !== null) return;
+    scanTimer = window.setTimeout(function () {
+      scanTimer = null;
+      scan();
+    }, 250);
+  }'''
+    new_scan_schedule = r'''  function scheduleScan() {
+    navigationDirty = true;
+    if (scanTimer !== null) return;
+    scanTimer = window.setTimeout(function () {
+      scanTimer = null;
+      scan();
+      report();
+      schedulePoll();
+    }, 250);
+  }'''
+    script = replace_exact(script, old_scan_schedule, new_scan_schedule, "mutation-triggered scan/report")
+
+    old_poll_schedule = r'''  function schedulePoll() {
+    if (pollTimer !== null) window.clearTimeout(pollTimer);
+    pollTimer = window.setTimeout(function () {
+      pollTimer = null;
+      scan();
+      report();
+      schedulePoll();
+    }, background || !hostVisible ? 5000 : 1000);
+  }'''
+    new_poll_schedule = r'''  var lastSafetyScanAt = 0;
+  function schedulePoll() {
+    if (pollTimer !== null) window.clearTimeout(pollTimer);
+    var current = activeVideo;
+    if (!current || current.paused || current.ended)
+      current = selectedVideo || preferredVideo || current;
+    var currentlyPlaying = !!(current && !current.paused && !current.ended);
+    var delay = background || !hostVisible || !currentlyPlaying ? 5000 : 1000;
+    pollTimer = window.setTimeout(function () {
+      pollTimer = null;
+      var now = Date.now();
+      // MutationObserver handles normal player insertion/removal. Keep a
+      // low-frequency safety scan in case a site mutates video state silently.
+      if (now - lastSafetyScanAt >= 5000) {
+        lastSafetyScanAt = now;
+        scan();
+      }
+      var latest = activeVideo;
+      if (!latest || latest.paused || latest.ended)
+        latest = selectedVideo || preferredVideo || latest;
+      var playingNow = !!(latest && !latest.paused && !latest.ended);
+      // Position updates are needed during playback; paused/idle state is
+      // refreshed by media events and the slower five-second safety pass.
+      if (background || !hostVisible || playingNow) report();
+      schedulePoll();
+    }, delay);
+  }'''
+    script = replace_exact(script, old_poll_schedule, new_poll_schedule, "adaptive playback polling")
+
     old_interval = r'''    setInterval(function () {
       hideOpenAppButtons();
       handleYoutubeAds();
@@ -195,7 +296,10 @@ def patch_player_bridge(root: Path) -> None:
         adPlayerObserver = null;
         watchedPlayer = player;
         if (player && window.MutationObserver) {
-          adPlayerObserver = new MutationObserver(scheduleAdCheck);
+          adPlayerObserver = new MutationObserver(function () {
+            scheduleAdCheck();
+            schedulePageEnhancements();
+          });
           adPlayerObserver.observe(player, {
             attributes: true,
             attributeFilter: ['class', 'aria-hidden', 'disabled'],
@@ -234,12 +338,67 @@ def patch_player_bridge(root: Path) -> None:
 
     old_observer = r'''  new MutationObserver(scheduleScan).observe(document.documentElement, {childList: true, subtree: true});
 '''
-    new_observer = r'''  new MutationObserver(function () {
-    scheduleScan();
-    if (window.__YTCarScheduleEnhancements) window.__YTCarScheduleEnhancements();
-  }).observe(document.documentElement, {childList: true, subtree: true});
+    new_observer = r'''  function mutationNodeMatches(node, selector) {
+    if (!node) return false;
+    if (node.nodeType === 3) {
+      var parent = node.parentElement;
+      return !!(parent && parent.closest && parent.closest(selector));
+    }
+    if (node.nodeType !== 1) return false;
+    if (node.matches && node.matches(selector)) return true;
+    return !!(node.querySelector && node.querySelector(selector));
+  }
+
+  var mutationReportTimer = null;
+  function scheduleMutationReport() {
+    if (mutationReportTimer !== null) return;
+    mutationReportTimer = window.setTimeout(function () {
+      mutationReportTimer = null;
+      report();
+    }, 250);
+  }
+
+  function handleDocumentMutations(records) {
+    var videoChanged = false;
+    var navigationChanged = false;
+    var interactiveSelector = 'a[href],button,[role="button"],[aria-label],[title],[data-testid]';
+
+    for (var i = 0; i < records.length; i++) {
+      var record = records[i];
+      var target = record.target && record.target.nodeType === 1
+        ? record.target : record.target && record.target.parentElement;
+
+      if (target && target.closest) {
+        if (target.closest('video')) videoChanged = true;
+        if (target.closest(interactiveSelector)) navigationChanged = true;
+      }
+
+      var added = record.addedNodes || [];
+      var removed = record.removedNodes || [];
+      for (var a = 0; a < added.length; a++) {
+        if (!videoChanged && mutationNodeMatches(added[a], 'video')) videoChanged = true;
+        if (!navigationChanged && mutationNodeMatches(added[a], interactiveSelector)) navigationChanged = true;
+      }
+      for (var r = 0; r < removed.length; r++) {
+        if (!videoChanged && mutationNodeMatches(removed[r], 'video')) videoChanged = true;
+        if (!navigationChanged && mutationNodeMatches(removed[r], interactiveSelector)) navigationChanged = true;
+      }
+      if (videoChanged && navigationChanged) break;
+    }
+
+    if (videoChanged) scheduleScan();
+    if (navigationChanged) {
+      navigationDirty = true;
+      scheduleMutationReport();
+      if (window.__YTCarScheduleEnhancements && youtube())
+        window.__YTCarScheduleEnhancements();
+    }
+  }
+
+  new MutationObserver(handleDocumentMutations)
+    .observe(document.documentElement, {childList: true, subtree: true});
 '''
-    script = replace_exact(script, old_observer, new_observer, "route mutations to the enhancement scheduler")
+    script = replace_exact(script, old_observer, new_observer, "install selective document observer")
     if "setInterval(function () {\n      hideOpenAppButtons();" in script:
         fail("legacy 250 ms full-page enhancement loop remains")
     for token in ("scheduleAdCheck", "MutationObserver", "handleYoutubeAds"):
@@ -261,7 +420,7 @@ def patch_player_bridge(root: Path) -> None:
             fail(f"legacy Skip Ads fallback was unexpectedly removed: {token}")
 
     write(path, script)
-    print("PATCH_OK: Brave is the primary request/cosmetic engine; original Auto Skip Ads fallback is preserved")
+    print("PATCH_OK: Brave primary engine; Skip Ads fallback retained; adaptive polling and selective DOM observers enabled")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
@@ -469,7 +628,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.9; minSdk 26; Brave payload and asynchronous debounced cookie persistence integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup remain unchanged")
+    print("PATCH_OK: package preserved; version 0.1.10; minSdk 26; Brave/Skip Ads unchanged; async cookie persistence and adaptive WebView DOM/poll scheduling integrated")
 
 
 if __name__ == "__main__":
