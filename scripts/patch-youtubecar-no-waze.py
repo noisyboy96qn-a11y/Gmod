@@ -129,6 +129,46 @@ def remove_unique_source_range(path, start_marker, end_marker):
     del a[starts[0]:ends[0]]
     wr(path,"\\n".join(a)+"\\n")
 
+def remove_player_waze_init(path):
+    a=rd(path).splitlines()
+    matches=[]; i=0
+    while i<len(a):
+        if not a[i].startswith(".method "): i+=1; continue
+        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
+        if j is None: die(f"{path}: unterminated method")
+        block=a[i:j+1]
+        joined="\\n".join(block)
+        if "WazeBubbleView;-><init>" in joined and "WazeModClient;->start()V" in joined:
+            starts=[k for k,line in enumerate(block) if "->browser_container:I" in line]
+            ends=[k for k,line in enumerate(block) if "->wireControls()V" in line]
+            if len(starts)==1 and len(ends)==1 and ends[0]>starts[0]:
+                matches.append((i,j,block,starts[0],ends[0]))
+        i=j+1
+    if len(matches)!=1: die(f"{path}: expected one Waze initialization block, found {len(matches)}")
+    i,j,block,start,end=matches[0]
+    del block[start:end]
+    a=a[:i]+block+a[j+1:]
+    wr(path,"\\n".join(a)+"\\n")
+
+def remove_player_waze_bring_to_front(path):
+    a=rd(path).splitlines()
+    matches=[]; i=0
+    while i<len(a):
+        if not a[i].startswith(".method "): i+=1; continue
+        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
+        if j is None: die(f"{path}: unterminated method")
+        block=a[i:j+1]
+        for k,line in enumerate(block):
+            if "->wazeBubble:" not in line: continue
+            end=next((n for n in range(k+1,len(block)) if "WazeBubbleView;->bringToFront()V" in block[n]),None)
+            if end is not None: matches.append((i,j,k,end))
+        i=j+1
+    if len(matches)!=2: die(f"{path}: expected two Waze bubble bringToFront pairs, found {len(matches)}")
+    # Delete from the end backwards so earlier offsets remain stable.
+    for method_start,method_end,start,end in sorted(matches,key=lambda x:x[2],reverse=True):
+        del a[method_start+start:method_start+end+1]
+    wr(path,"\\n".join(a)+"\\n")
+
 def patch_player(d):
     candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")
                 if "WazeModClient;->release()V" in rd(p)
@@ -136,10 +176,9 @@ def patch_player(d):
                 and "WazeModClient;->start()V" in rd(p)]
     if len(candidates)!=1: die(f"expected one Waze-enabled PlayerScreen smali, found {len(candidates)}")
     p=candidates[0]
-    remove_unique_source_range(p,".line 1215",".line 1217")
-    remove_unique_source_range(p,".line 865",".line 866")
-    remove_waze_bring_to_front(p)
-    remove_unique_source_range(p,".line 195",".line 208")
+    remove_waze_cleanup(p)
+    remove_player_waze_init(p)
+    remove_player_waze_bring_to_front(p)
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
 
