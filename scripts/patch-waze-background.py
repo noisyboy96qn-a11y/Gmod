@@ -90,8 +90,9 @@ if "WazeBackgroundManager;->onApiConnected" not in connection:
     invoke-static {p2}, Lcom/wazemod/api/IWazeModData$Stub;->asInterface(Landroid/os/IBinder;)Lcom/wazemod/api/IWazeModData;
 '''
     new_head = '''.method public onServiceConnected(Landroid/content/ComponentName;Landroid/os/IBinder;)V
-    .locals 3
+    .locals 4
 
+    move-object v3, p2
     invoke-virtual {p1}, Landroid/content/ComponentName;->getPackageName()Ljava/lang/String;
     move-result-object v2
 
@@ -109,7 +110,7 @@ if "WazeBackgroundManager;->onApiConnected" not in connection:
     iget-object v0, p0, Lcom/otonoj1301/ytcar/waze/WazeModClient$2;->this$0:Lcom/otonoj1301/ytcar/waze/WazeModClient;
     invoke-static {v0}, Lcom/otonoj1301/ytcar/waze/WazeModClient;->-$$Nest$fgetcontext(Lcom/otonoj1301/ytcar/waze/WazeModClient;)Landroid/content/Context;
     move-result-object v0
-    invoke-static {v0, v2, p2}, Lcom/otonoj1301/ytcar/waze/WazeBackgroundManager;->onApiConnected(Landroid/content/Context;Ljava/lang/String;Landroid/os/IBinder;)V
+    invoke-static {v0, v2, v3}, Lcom/otonoj1301/ytcar/waze/WazeBackgroundManager;->onApiConnected(Landroid/content/Context;Ljava/lang/String;Landroid/os/IBinder;)V
 
     :try_end_1
 '''
