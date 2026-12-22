@@ -123,6 +123,7 @@ def patch_player_bridge(root: Path) -> None:
 
         // Click only YouTube's explicit ad-skip controls. Avoid generic buttons
         // whose class happens to contain "skip" (for example, skip-intro UI).
+        var clickedSkip = false;
         for (var i = 0; i < skipBtns.length; i++) {
           var btn = skipBtns[i];
           var visible = !!(btn && (btn.getClientRects().length || btn.offsetWidth || btn.offsetHeight));
@@ -131,6 +132,7 @@ def patch_player_bridge(root: Path) -> None:
           if (now - lastClick < 650) break;
           try {
             btn.click();
+            clickedSkip = true;
             if (v) v.__ytcarLastAdSkipClickAt = now;
           } catch (e) {}
           break;
@@ -146,7 +148,7 @@ def patch_player_bridge(root: Path) -> None:
           // skip button appears. Try a bounded seek; never hammer currentTime.
           var duration = Number(v.duration);
           var lastSeek = Number(v.__ytcarLastAdSeekAt || 0);
-          if (Number.isFinite(duration) && duration > 0.5 &&
+          if (!clickedSkip && Number.isFinite(duration) && duration > 0.5 &&
               v.readyState >= 2 && v.currentTime < duration - 0.25 &&
               now - lastSeek >= 1200) {
             v.__ytcarLastAdSeekAt = now;
@@ -275,8 +277,8 @@ def patch_player_bridge(root: Path) -> None:
       handleAutoFullscreen();
     }, 250);
 '''
-    new_events = r'''    // Page cleanup remains event-driven; no in-player Skip Ads watcher is
-    // registered in this Brave-only experiment.
+    new_events = r'''    // Page cleanup remains event-driven; ad skipping uses a separate
+    // player-scoped observer instead of the removed full-page 250 ms loop.
     var pagePassTimer = null;
     var lastPagePassAt = 0;
 
