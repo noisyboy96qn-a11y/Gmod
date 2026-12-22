@@ -2,8 +2,6 @@ package com.otonoj1301.ytcar.waze;
 
 import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,16 +14,11 @@ import android.os.SystemClock;
 import android.util.Log;
 
 /**
- * Background-session controller attached to YouTubeCar's existing Waze Mod
- * Data API Binder. It deliberately does not create a second service binding.
+ * Always-on Waze Mod background session, attached to YouTubeCar's existing
+ * Data API Binder so alert data and background startup use the same connection.
  */
-public final class WazeBackgroundManager implements SharedPreferences.OnSharedPreferenceChangeListener {
+public final class WazeBackgroundManager {
     private static final String TAG = "YTCar-WazeBackground";
-    private static final String PREFS = "waze_overlay";
-    private static final String KEY_AUTO_START = "phone_auto_start_waze";
-    private static final String KEY_MUTE = "phone_mute_background_waze";
-    private static final String EXTRA_BACKGROUND_SESSION = "com.wazemod.api.extra.BACKGROUND_SESSION";
-    private static final String ACTION_REQUEST_ACCESS = "com.wazemod.api.action.REQUEST_ACCESS";
     private static final String DESCRIPTOR = "com.wazemod.api.IWazeModData";
     private static final int TRANSACTION_SYNC_BACKGROUND_SESSION = 6;
     private static final int PROTOCOL_VERSION = 2;
@@ -40,7 +33,6 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
     private static WazeBackgroundManager active;
 
     private final Context app;
-    private final SharedPreferences preferences;
     private final HandlerThread thread;
     private final Handler worker;
     private final Runnable heartbeat = new Runnable() {
@@ -58,14 +50,12 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
 
     private WazeBackgroundManager(Context context) {
         app = context.getApplicationContext();
-        preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         thread = new HandlerThread("YTCar-WazeBackground");
         thread.start();
         worker = new Handler(thread.getLooper());
-        preferences.registerOnSharedPreferenceChangeListener(this);
     }
 
-    /** Called by the existing WazeModClient after it has registered its listener. */
+    /** Called by WazeModClient after its normal alert listener has been registered. */
     public static synchronized void onApiConnected(Context context, String host, IBinder binder) {
         if (!isSupportedHost(host) || binder == null) {
             onApiDisconnected();
@@ -84,7 +74,7 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
         });
     }
 
-    /** Called when YouTubeCar releases or loses its existing Waze Mod Data API binding. */
+    /** The Waze Mod owns its background service after startup; unbinding must not stop it. */
     public static synchronized void onApiDisconnected() {
         if (active == null) return;
         WazeBackgroundManager old = active;
@@ -94,26 +84,9 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
                 old.closed = true;
                 old.binder = null;
                 old.worker.removeCallbacks(old.heartbeat);
-                old.preferences.unregisterOnSharedPreferenceChangeListener(old);
                 old.thread.quitSafely();
             }
         });
-    }
-
-    public static void requestBackgroundAccess(Context context) {
-        String host = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString("host_package", null);
-        if (!isSupportedHost(host)) {
-            throw new IllegalStateException("Chưa chọn nguồn Waze Mod có hỗ trợ Data API.");
-        }
-        Intent request = new Intent(ACTION_REQUEST_ACCESS)
-                .setPackage(host)
-                .putExtra(EXTRA_BACKGROUND_SESSION, true);
-        try {
-            context.startActivity(request);
-        } catch (RuntimeException error) {
-            throw new IllegalStateException("Không mở được yêu cầu cấp quyền chạy nền của Waze Mod.", error);
-        }
     }
 
     private static boolean isSupportedHost(String host) {
@@ -124,47 +97,17 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
         return false;
     }
 
-    @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
-        if (!KEY_AUTO_START.equals(key) && !KEY_MUTE.equals(key) && !"host_package".equals(key)) return;
-        worker.post(new Runnable() {
-            @Override public void run() {
-                if (closed) return;
-                if ("host_package".equals(key)) {
-                    if (!host.equals(preferences.getString("host_package", null))) {
-                        stopOwnedSession();
-                        binder = null;
-                        return;
-                    }
-                }
-                syncBackgroundSession();
-            }
-        });
-    }
-
-    private boolean autoStartEnabled() {
-        // Match the Google Maps clone's default: automatic background startup is enabled.
-        return preferences.getBoolean(KEY_AUTO_START, true);
-    }
-
-    private boolean muteEnabled() {
-        return preferences.getBoolean(KEY_MUTE, false);
-    }
-
     private void syncBackgroundSession() {
         worker.removeCallbacks(heartbeat);
         IBinder current = binder;
         if (closed || current == null || !isSupportedHost(host) || startupUnsupported) return;
 
-        if (!autoStartEnabled()) {
-            stopOwnedSession();
-            return;
-        }
-
+        // Always start in background; there is no user-facing start/mute setting.
         try {
-            Bundle response = transactBackgroundSession(muteEnabled(), true);
+            Bundle response = transactBackgroundSession(false, true);
             if (response == null) {
                 startupUnsupported = true;
-                Log.w(TAG, "Background-session transaction is not supported by this Waze Mod build");
+                Log.w(TAG, "Waze Mod did not return the background-session protocol response");
                 return;
             }
             response.setClassLoader(PendingIntent.class.getClassLoader());
@@ -178,7 +121,7 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
             Log.i(TAG, "Waze background session state: " + state);
 
             if ("consent_required".equals(state)) {
-                sentStartRequest = false;
+                Log.e(TAG, "Waze Mod still requires background-session permission. Reconnect Waze Mod source to grant it.");
                 return;
             }
             if ("running".equals(state)) {
@@ -201,7 +144,6 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
             if ("stopped".equals(state) || "error".equals(state) || "start_blocked".equals(state)) {
                 long now = SystemClock.elapsedRealtime();
                 if (now >= nextAttemptAt && response.containsKey("start")) {
-                    response.setClassLoader(PendingIntent.class.getClassLoader());
                     PendingIntent start = response.getParcelable("start");
                     if (isTrustedStartIntent(start)) {
                         recordAttempt(now);
@@ -220,7 +162,7 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
             }
             worker.postDelayed(heartbeat, HEARTBEAT_MS);
         } catch (SecurityException error) {
-            Log.w(TAG, "Waze Mod denied the background-session transaction", error);
+            Log.e(TAG, "Waze Mod denied the background-session transaction; verify its background permission", error);
         } catch (RuntimeException error) {
             Log.w(TAG, "Could not sync Waze background session", error);
             worker.postDelayed(heartbeat, HEARTBEAT_MS);
@@ -277,20 +219,5 @@ public final class WazeBackgroundManager implements SharedPreferences.OnSharedPr
         long backoff = Math.min(60000L, 3000L << Math.min(failures, 4));
         failures++;
         nextAttemptAt = now + backoff;
-    }
-
-    private void stopOwnedSession() {
-        worker.removeCallbacks(heartbeat);
-        if (sentStartRequest && binder != null) {
-            try {
-                transactBackgroundSession(false, false);
-            } catch (RuntimeException error) {
-                Log.w(TAG, "Could not stop the Waze session started by YouTubeCar", error);
-            }
-        }
-        sentStartRequest = false;
-        failures = 0;
-        nextAttemptAt = 0L;
-        startedAt = -1L;
     }
 }
