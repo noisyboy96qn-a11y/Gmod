@@ -60,6 +60,7 @@ public final class BraveAdblockBridge {
 
     private static volatile Context appContext;
     private static volatile AdblockEngine engine;
+    private static volatile String YOUTUBE_SCRIPTLETS = "";
     private static volatile boolean started;
     private static volatile long lastInitAttemptMs;
     private static volatile CountDownLatch initDone = new CountDownLatch(0);
@@ -144,6 +145,30 @@ public final class BraveAdblockBridge {
                         if (!candidate.loadResources(resources)) {
                             throw new IllegalStateException("Brave resources rejected");
                         }
+
+                        // Precompute page-scoped uBlock scriptlets on the worker before
+                        // any WebView needs them at document start. The fixed early
+                        // bootstrap remains available even on the first cold-start page.
+                        StringBuilder scriptlets = new StringBuilder();
+                        String previousScript = "";
+                        String[] youtubePages = new String[] {
+                                "https://www.youtube.com/watch?v=ytcar",
+                                "https://m.youtube.com/watch?v=ytcar",
+                                "https://youtube.com/watch?v=ytcar"
+                        };
+                        for (String youtubePage : youtubePages) {
+                            AdblockEngine.Cosmetics pageCosmetics = candidate.cosmetics(youtubePage);
+                            String pageScript = pageCosmetics == null || pageCosmetics.js == null
+                                    ? "" : pageCosmetics.js;
+                            if (!pageScript.isEmpty() && !pageScript.equals(previousScript)
+                                    && scriptlets.length() + pageScript.length() <= 262144) {
+                                if (scriptlets.length() > 0) scriptlets.append("\n");
+                                scriptlets.append(pageScript);
+                                previousScript = pageScript;
+                            }
+                        }
+                        YOUTUBE_SCRIPTLETS = scriptlets.toString();
+                        Log.i(TAG, "BRAVE_DOCUMENT_SCRIPTLETS_READY chars=" + YOUTUBE_SCRIPTLETS.length());
 
                         engine = candidate;
                         candidate = null;
@@ -299,6 +324,47 @@ public final class BraveAdblockBridge {
         }
     }
 
+    /**
+     * Returns the YouTube-only document-start script. The static response
+     * pruner is always present; filter-list scriptlets are appended when the
+     * Rust engine has finished compiling them on the initialization worker.
+     */
+    public static String documentStartScript(WebView view) {
+        if (view == null) return "";
+        try {
+            Context context = view.getContext();
+            Context application = context == null ? null : context.getApplicationContext();
+            if (application == null) application = appContext;
+            if (application == null) return "";
+            appContext = application;
+            ensureInit(application);
+
+            String bootstrap = read(application, "adblock/youtube-document-start.js");
+            if (bootstrap.trim().isEmpty()) return "";
+            String scriptlets = YOUTUBE_SCRIPTLETS;
+            if (scriptlets == null || scriptlets.isEmpty()) {
+                Log.i(TAG, "BRAVE_DOCUMENT_START_READY bootstrapOnly bytes=" + bootstrap.length());
+                return bootstrap;
+            }
+            if (bootstrap.length() + scriptlets.length() > 524288) {
+                Log.w(TAG, "YouTube document-start payload exceeded limit; using bootstrap only");
+                return bootstrap;
+            }
+
+            String combined = bootstrap
+                    + "\\n;(function(){try{"
+                    + "if(window.__YTCarBraveScriptletsInjected)return;"
+                    + scriptlets
+                    + "\\nwindow.__YTCarBraveScriptletsInjected=true;"
+                    + "}catch(e){}})();";
+            Log.i(TAG, "BRAVE_DOCUMENT_START_READY scriptlets=true bytes=" + combined.length());
+            return combined;
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to load YouTube document-start filter; fail open", error);
+            return "";
+        }
+    }
+
     public static void injectCosmetics(WebView view, String page) {
         if (view == null || page == null) return;
         if (!youtube(Uri.parse(page).getHost())) return;
@@ -365,7 +431,11 @@ public final class BraveAdblockBridge {
                     .append("(document.head||document.documentElement).appendChild(s);}")
                     .append("s.textContent=").append(JSONObject.quote(css)).append(";");
             }
-            if (!js.isEmpty()) code.append("\n").append(js).append("\n");
+            if (!js.isEmpty()) {
+                code.append("if(!window.__YTCarBraveScriptletsInjected){try{")
+                    .append("\n").append(js).append("\n")
+                    .append("window.__YTCarBraveScriptletsInjected=true;}catch(e){}}");
+            }
             code.append("}catch(e){}})();");
             view.evaluateJavascript(code.toString(), null);
             Log.d(TAG, "BRAVE_COSMETICS_INJECTED");
@@ -377,9 +447,10 @@ public final class BraveAdblockBridge {
     private static boolean isFastPathYoutubeInfrastructure(Uri uri) {
         String host = uri.getHost();
         if (host(host, "googlevideo.com")) {
-            // Normal playback segments and in-stream ads share this CDN.
-            // Blocking it at request level can stall otherwise valid video.
-            return true;
+            // Let ad-init XHRs such as /initplayback?...&oad= reach Brave's
+            // network rules. Only actual /videoplayback media segments bypass
+            // network checks; blocking those indiscriminately can stall video.
+            return "/videoplayback".equals(uri.getPath());
         }
 
         String path = uri.getPath();
@@ -428,6 +499,11 @@ public final class BraveAdblockBridge {
     }
 
     private static String requestType(Uri uri, String accept, String fetchDest) {
+        // YouTube's ad initplayback call is an XHR even though it lives on the
+        // same CDN as normal video segments.
+        if (host(uri.getHost(), "googlevideo.com") && "/initplayback".equals(uri.getPath())) {
+            return "xmlhttprequest";
+        }
         // Prefer Chromium's explicit destination, then MIME/Accept and URL hints.
         String mime = uri.getQueryParameter("mime");
         if (mime != null) {
