@@ -221,7 +221,39 @@ def disable_donate_zoom(d):
     if 'android:id="@id/author_qr_thumb"' not in a[i] or 'android:clickable="false"' not in a[i]:
         die("Donate portrait touch-lock verification failed")
     wr(p,patched)
-    print("PATCH_OK: Donate portrait remains visible but cannot be tapped to open the enlarged preview.")
+
+    # The source APK re-attaches a click listener in MediaButtonHelper.bindSettingsEntry().
+    # That listener makes ImageView clickable again even when XML says clickable=false.
+    helpers=list(d.glob("smali*/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali"))
+    if len(helpers)!=1:
+        die(f"expected one MediaButtonHelper.smali, found {len(helpers)}")
+    helper=helpers[0]
+    lines=rd(helper).splitlines()
+    headers=[i for i,line in enumerate(lines) if line.startswith(".method ") and "bindSettingsEntry(Landroid/app/Activity;)V" in line]
+    if len(headers)!=1:
+        die(f"expected one bindSettingsEntry method, found {len(headers)}")
+    method_start=headers[0]
+    method_end=next((i for i in range(method_start+1,len(lines)) if lines[i]==".end method"),None)
+    if method_end is None:
+        die("bindSettingsEntry method terminator missing")
+    thumb=[i for i in range(method_start,method_end) if 'const-string v1, "author_qr_thumb"' in lines[i]]
+    end_labels=[i for i in range(method_start,method_end) if lines[i].strip()==":cond_3"]
+    if len(thumb)!=1 or len(end_labels)!=1 or end_labels[0]<=thumb[0]:
+        die("Donate thumbnail click-listener block changed unexpectedly")
+    # Remove only author_qr_thumb lookup + MediaButtonHelper$2 listener registration.
+    # Preserve the separate settings-entry listener and bindCarMicSetting() call.
+    del lines[thumb[0]:end_labels[0]]
+    helper_text="\\n".join(lines)+"\\n"
+    method_end2=next((i for i in range(method_start+1,len(lines)) if lines[i]==".end method"),None)
+    if method_end2 is None:
+        die("bindSettingsEntry method malformed after click-listener removal")
+    block="\\n".join(lines[method_start:method_end2])
+    if "author_qr_thumb" in block or "MediaButtonHelper$2" in block:
+        die("Donate thumbnail click listener still present after patch")
+    if "bindCarMicSetting(Landroid/app/Activity;)V" not in block:
+        die("unrelated settings binding was not preserved")
+    wr(helper,helper_text)
+    print("PATCH_OK: Donate image remains visible; its direct zoom click listener is removed. Other settings and Donate payment flow are preserved.")
 
 def replace_image(d,photo):
     out=d/"res/drawable-nodpi/author_donate_qr.jpg"

@@ -41,64 +41,6 @@ jobs:
           apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
           mkdir -p dist
           sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.jpg > dist/SOURCE_SHA256SUMS.txt
-      - name: Inspect Donate thumbnail click wiring
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p donate-evidence
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          layout=Path("decoded/res/layout/phone_home.xml")
-          root=ET.parse(layout).getroot()
-          def walk(node, ancestors):
-              name=node.tag.split("}")[-1]
-              attrs={k.split("}")[-1]:v for k,v in node.attrib.items()}
-              if attrs.get("id","").endswith("/author_qr_thumb"):
-                  print("=== TARGET VIEW + ANCESTORS ===")
-                  for tag,a in ancestors+[(name,attrs)]:
-                      print(tag,a)
-              for child in list(node):
-                  walk(child,ancestors+[(name,attrs)])
-          walk(root,[])
-          PY
-          python3 - <<'PY'
-          from pathlib import Path
-          out=Path("donate-evidence")
-          hits=[]
-          for root in Path("decoded").glob("smali*"):
-              for p in root.rglob("*.smali"):
-                  try: lines=p.read_text(encoding="utf-8").splitlines()
-                  except Exception: continue
-                  relevant=[i for i,x in enumerate(lines) if "author_qr_thumb" in x or "authorQrThumb" in x or "author_qr" in x.lower()]
-                  if relevant:
-                      hits.append(f"===== {p} =====")
-                      for i in relevant:
-                          lo=max(0,i-55); hi=min(len(lines),i+85)
-                          hits.extend(f"{j+1}: {lines[j]}" for j in range(lo,hi))
-          (out/"author-view-smali-context.txt").write_text("\n".join(hits),encoding="utf-8")
-          # Find click/zoom listener methods and references to common photo preview widgets.
-          matches=[]
-          tokens=("setOnClickListener","OnClickListener","PhotoView","ImageViewer","ImagePreview","showImage","zoom","author_qr_thumb","authorQrThumb")
-          for root in Path("decoded").glob("smali*"):
-              for p in root.rglob("*.smali"):
-                  try: txt=p.read_text(encoding="utf-8")
-                  except Exception: continue
-                  if not any(t.lower() in txt.lower() for t in tokens): continue
-                  lines=txt.splitlines()
-                  if any(t in txt for t in ("author_qr_thumb","authorQrThumb")) or any(t.lower() in txt.lower() for t in ("PhotoView","ImageViewer","ImagePreview")):
-                      matches.append(f"===== {p} =====")
-                      matches.extend(f"{i+1}: {line}" for i,line in enumerate(lines) if any(t.lower() in line.lower() for t in tokens))
-          (out/"click-zoom-symbol-index.txt").write_text("\n".join(matches),encoding="utf-8")
-          PY
-      - name: Upload Donate click inspection
-        uses: actions/upload-artifact@v4
-        with:
-          name: YoutubeCar-Donate-Click-Inspection
-          path: donate-evidence/
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Patch Waze integration, author labels and Donate portrait
         shell: bash
         run: |
@@ -170,7 +112,7 @@ jobs:
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source APK: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; disabled tapping the Donate portrait so it no longer opens an enlarged preview.
+          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; removed the explicit Donate thumbnail OnClickListener in MediaButtonHelper; the portrait remains visible without opening the enlarged preview.
           Preserved: YouTube playback, Android Auto player, original bookmark list and “Lưu trang này” action, saved bookmark data, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow. No bookmark migration, bookmark logos or bookmark layout changes are applied.
           Installation: the existing signing key is reused, so install as an update without uninstalling the current app. Existing app data and bookmarks should remain intact.
           Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
