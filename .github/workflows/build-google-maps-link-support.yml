@@ -7,7 +7,17 @@ on:
       - ".github/workflows/build-google-maps-link-support.yml"
       - "scripts/patch-maps-share-intent.py"
       - "patches/ShareLinkActivity.java"
+      - "docs/GOOGLE_MAPS_UPDATE_PROCESS.md"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Source GitHub Release tag (blank = newest published release containing a matching APK)"
+        required: false
+        type: string
+      asset_name:
+        description: "Exact source APK asset name (blank = newest Google_Maps-clone-*.apk in the selected release)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -25,16 +35,110 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Download and decode original Release 1.0 APK
+      - name: Find newest matching source APK in GitHub Releases
+        id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_ASSET_NAME: ${{ inputs.asset_name }}
         run: |
           set -euo pipefail
-          APK_URL="https://github.com/noisyboy96qn-a11y/Gmod/releases/download/1.0/Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk"
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from datetime import datetime, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          wanted_tag = os.environ.get("INPUT_RELEASE_TAG", "").strip()
+          wanted_asset = os.environ.get("INPUT_ASSET_NAME", "").strip()
+          token = os.environ["GH_TOKEN"]
+
+          request = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases?per_page=100",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "Gmod-Maps-Share-Builder",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              releases = json.load(response)
+
+          if wanted_tag:
+              releases = [r for r in releases if r.get("tag_name") == wanted_tag]
+              if not releases:
+                  raise SystemExit(f"Release tag not found: {wanted_tag}")
+          else:
+              releases = [
+                  r for r in releases
+                  if not r.get("draft") and not r.get("prerelease") and r.get("published_at")
+              ]
+              releases.sort(key=lambda r: r.get("published_at") or "", reverse=True)
+
+          selected = None
+          for release in releases:
+              if release.get("draft") or release.get("prerelease"):
+                  continue
+              assets = release.get("assets") or []
+              if wanted_asset:
+                  matches = [a for a in assets if a.get("name") == wanted_asset]
+              else:
+                  matches = [
+                      a for a in assets
+                      if a.get("name", "").lower().startswith("google_maps-clone-")
+                      and a.get("name", "").lower().endswith(".apk")
+                  ]
+              matches.sort(key=lambda a: a.get("updated_at") or "", reverse=True)
+              if matches:
+                  selected = (release, matches[0])
+                  break
+
+          if selected is None:
+              target = wanted_asset or "Google_Maps-clone-*.apk"
+              raise SystemExit(
+                  f"No matching source APK asset found for {target}. "
+                  "Upload the original clone APK to a published GitHub Release, "
+                  "or supply release_tag and asset_name inputs."
+              )
+
+          release, asset = selected
+          download_url = asset.get("browser_download_url")
+          if not download_url:
+              raise SystemExit("Selected release asset has no browser_download_url.")
+
+          print(f"Source release: {release['tag_name']}")
+          print(f"Source asset: {asset['name']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"release_tag={release['tag_name']}\n")
+              out.write(f"asset_name={asset['name']}\n")
+              out.write(f"download_url={download_url}\n")
+          PY
+
+      - name: Download and decode selected source APK
+        shell: bash
+        env:
+          APK_URL: ${{ steps.source.outputs.download_url }}
+        run: |
+          set -euo pipefail
+          test -n "$APK_URL"
           curl -fL --retry 3 "$APK_URL" -o /tmp/google-maps-clone-original.apk
+          test -s /tmp/google-maps-clone-original.apk
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
           apktool d -f /tmp/google-maps-clone-original.apk -o decoded
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("decoded/AndroidManifest.xml").getroot()
+          package = root.attrib.get("package")
+          expected = "org.ungoogled.android.apps.maps.microg"
+          if package != expected:
+              raise SystemExit(f"Unexpected APK package: {package!r}; expected {expected!r}")
+          print("SOURCE_PACKAGE_CHECK_OK:", package)
+          PY
           mkdir -p dist build/classes build/dex
 
       - name: Add dedicated ACTION_SEND receiver
@@ -48,97 +152,153 @@ jobs:
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           ANDROID_JAR="$(find "$SDK/platforms" -mindepth 2 -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
           test -n "$ANDROID_JAR"
-          javac -source 8 -target 8 -classpath "$ANDROID_JAR" \
-            -d build/classes patches/ShareLinkActivity.java
-          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 \
-            --output build/dex build/classes/com/google/android/maps/ShareLinkActivity.class
+          javac -source 8 -target 8 -classpath "$ANDROID_JAR"             -d build/classes patches/ShareLinkActivity.java
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29             --output build/dex build/classes/com/google/android/maps/ShareLinkActivity.class
           test -s build/dex/classes.dex
           echo "SHARE_RECEIVER_DEX_COMPILED_OK"
 
-      - name: Rebuild, align, sign and verify
+      - name: Prepare persistent signing key
         shell: bash
+        env:
+          GMAPS_SIGNING_KEYSTORE_B64: ${{ secrets.GMAPS_SIGNING_KEYSTORE_B64 }}
+          GMAPS_SIGNING_STORE_PASSWORD: ${{ secrets.GMAPS_SIGNING_STORE_PASSWORD }}
+          GMAPS_SIGNING_KEY_ALIAS: ${{ secrets.GMAPS_SIGNING_KEY_ALIAS }}
+          GMAPS_SIGNING_KEY_PASSWORD: ${{ secrets.GMAPS_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in GMAPS_SIGNING_KEYSTORE_B64 GMAPS_SIGNING_STORE_PASSWORD GMAPS_SIGNING_KEY_ALIAS GMAPS_SIGNING_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error title=Missing signing secret::Add the four GMAPS_SIGNING_* repository Actions secrets. See docs/GOOGLE_MAPS_UPDATE_PROCESS.md."
+              exit 1
+            fi
+          done
+          mkdir -p "$HOME/.android"
+          umask 077
+          printf '%s' "$GMAPS_SIGNING_KEYSTORE_B64" | base64 --decode > "$HOME/.android/gmaps-share.keystore"
+          test -s "$HOME/.android/gmaps-share.keystore"
+          keytool -list -keystore "$HOME/.android/gmaps-share.keystore" \
+            -storepass "$GMAPS_SIGNING_STORE_PASSWORD" \
+            -alias "$GMAPS_SIGNING_KEY_ALIAS" >/dev/null
+          echo "PERSISTENT_SIGNING_KEY_READY"
+
+      - name: Rebuild, dynamically merge DEX, align, sign and verify
+        shell: bash
+        env:
+          GMAPS_SIGNING_STORE_PASSWORD: ${{ secrets.GMAPS_SIGNING_STORE_PASSWORD }}
+          GMAPS_SIGNING_KEY_ALIAS: ${{ secrets.GMAPS_SIGNING_KEY_ALIAS }}
+          GMAPS_SIGNING_KEY_PASSWORD: ${{ secrets.GMAPS_SIGNING_KEY_PASSWORD }}
+          SOURCE_RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
+          SOURCE_ASSET_NAME: ${{ steps.source.outputs.asset_name }}
         run: |
           set -euo pipefail
           SDK="$ANDROID_HOME"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          # The source APK has invalid MCC 9999 resource qualifiers rejected by AAPT2.
-          # Preserve those folders in an audit archive and omit only those invalid configs.
+
+          # AAPT2 rejects the known invalid mcc9999 qualifiers. Exclude them only
+          # when present and archive their files for traceability.
           python3 - <<'PY'
           from pathlib import Path
           import shutil
           import zipfile
+
           root = Path("decoded/res")
-          excluded = sorted(p for p in root.iterdir() if p.is_dir() and "mcc9999" in p.name.lower())
-          if not excluded:
-              raise SystemExit("Expected known mcc9999 resource folders; refusing an unreviewed rebuild.")
-          with zipfile.ZipFile("dist/excluded-invalid-mcc-resources.zip", "w", zipfile.ZIP_DEFLATED) as z:
+          root.mkdir(parents=True, exist_ok=True)
+          excluded = sorted(
+              p for p in root.iterdir()
+              if p.is_dir() and "mcc9999" in p.name.lower()
+          )
+          with zipfile.ZipFile(
+              "dist/excluded-invalid-mcc-resources.zip", "w", zipfile.ZIP_DEFLATED
+          ) as archive:
               for folder in excluded:
                   for item in folder.rglob("*"):
                       if item.is_file():
-                          z.write(item, item.relative_to("decoded"))
+                          archive.write(item, item.relative_to("decoded"))
                   shutil.rmtree(folder)
-          print("EXCLUDED_INVALID_CONFIGS:", ", ".join(p.name for p in excluded))
+          if excluded:
+              print("EXCLUDED_INVALID_CONFIGS:", ", ".join(p.name for p in excluded))
+          else:
+              print("NO_INVALID_MCC9999_RESOURCE_FOLDERS_FOUND")
           PY
+
           apktool b decoded -o dist/unsigned.apk
-          # Add the compiled receiver as the next dex file after the source's original dex files.
-          cp build/dex/classes.dex dist/classes16.dex
+
+          # Append the receiver after the highest DEX index found in the rebuilt APK.
           python3 - <<'PY'
           from pathlib import Path
+          import re
           import zipfile
+
           apk = Path("dist/unsigned.apk")
-          dex = Path("dist/classes16.dex")
-          with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as z:
-              if "classes16.dex" in z.namelist():
-                  raise SystemExit("Duplicate classes16.dex.")
-              z.write(dex, "classes16.dex")
-          with zipfile.ZipFile(apk, "r") as z:
-              names = set(z.namelist())
-              if "classes16.dex" not in names:
+          source_dex = Path("build/dex/classes.dex")
+          with zipfile.ZipFile(apk, "r") as archive:
+              dex_entries = []
+              for name in archive.namelist():
+                  match = re.fullmatch(r"classes(?:(\d+))?\.dex", name)
+                  if match:
+                      index = int(match.group(1) or "1")
+                      dex_entries.append((index, name))
+          if not dex_entries:
+              raise SystemExit("No original DEX files found in rebuilt APK.")
+          max_index = max(index for index, _ in dex_entries)
+          next_index = max_index + 1
+          next_name = "classes.dex" if next_index == 1 else f"classes{next_index}.dex"
+          with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+              if next_name in archive.namelist():
+                  raise SystemExit(f"Refusing to overwrite existing DEX entry: {next_name}")
+              archive.write(source_dex, next_name)
+          with zipfile.ZipFile(apk, "r") as archive:
+              if next_name not in archive.namelist():
                   raise SystemExit("Share receiver DEX missing after merge.")
-              if "classes15.dex" not in names:
-                  raise SystemExit("Expected original classes15.dex; verify dex numbering.")
-          print("DEX_MERGE_OK")
+          with open("dist/DEX_MERGE_NOTE.txt", "w", encoding="utf-8") as note:
+              note.write(f"Original highest DEX index: {max_index}\n")
+              note.write(f"Share receiver DEX added as: {next_name}\n")
+          with open(__import__("os").environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"ADDED_DEX={next_name}\n")
+          print(f"DEX_MERGE_OK: added {next_name} after original index {max_index}")
           PY
+
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
-          mkdir -p "$HOME/.android"
-          keytool -genkeypair -v \
-            -keystore "$HOME/.android/gmaps-share-test.keystore" \
-            -storepass android -keypass android \
-            -alias gmaps-share-test -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Gmod Google Maps Share Test, OU=Android, O=Gmod, C=VN"
           "$BT/apksigner" sign \
-            --ks "$HOME/.android/gmaps-share-test.keystore" \
-            --ks-key-alias gmaps-share-test \
-            --ks-pass pass:android --key-pass pass:android \
-            --out dist/Google_Maps_Clone-ShareLocation-Test.apk dist/aligned.apk
-          "$BT/apksigner" verify --verbose --print-certs dist/Google_Maps_Clone-ShareLocation-Test.apk
-          sha256sum /tmp/google-maps-clone-original.apk dist/Google_Maps_Clone-ShareLocation-Test.apk > dist/SHA256SUMS.txt
-          cat > dist/INSTALL_NOTE.txt <<'EOF'
-          Base: Original Google_Maps clone APK from Release 1.0.
+            --ks "$HOME/.android/gmaps-share.keystore" \
+            --ks-key-alias "$GMAPS_SIGNING_KEY_ALIAS" \
+            --ks-pass env:GMAPS_SIGNING_STORE_PASSWORD \
+            --key-pass env:GMAPS_SIGNING_KEY_PASSWORD \
+            --out dist/Google_Maps_Clone-ShareLocation.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/Google_Maps_Clone-ShareLocation.apk \
+            | tee dist/SIGNING_CERTIFICATE.txt
+
+          sha256sum /tmp/google-maps-clone-original.apk dist/Google_Maps_Clone-ShareLocation.apk > dist/SHA256SUMS.txt
+          cat > dist/INSTALL_NOTE.txt <<EOF
+          Base release: $SOURCE_RELEASE_TAG
+          Base asset: $SOURCE_ASSET_NAME
+          Package: org.ungoogled.android.apps.maps.microg
           Change: Added a dedicated ShareLinkActivity with ACTION_SEND + text/plain.
           Handling: Extract Google Maps URLs from shared text; resolve maps.app.goo.gl / goo.gl/maps redirects on a background thread; explicitly pass the resolved URL to the original MapsActivity using ACTION_VIEW.
           Preserved: Original MapsActivity, package name, original VIEW filters, geo: and google.navigation: handlers. No maps.app.goo.gl VIEW filter was added.
-          Signing: New temporary test signing key generated by GitHub Actions.
-          Install: This APK cannot update a copy signed with a different certificate. Uninstalling the previous clone may remove its local data; back up first.
+          DEX: Share receiver appended dynamically as $ADDED_DEX after the highest existing DEX index.
+          Signing: Uses the persistent private keystore stored in GitHub Actions repository secrets.
+          Update behavior: Future builds can update this installation without uninstalling when signed with the same keystore, package name is unchanged, and Android versionCode is not lower than the installed build.
           Test: In the official Google Maps app, open a place, tap Share, and choose this clone. The clone should open the shared place.
           Limitation: Build/signing verification does not prove device navigation behavior; test the share flow on the phone.
           EOF
           cat > dist/RESOURCE_COMPATIBILITY_NOTE.txt <<'EOF'
-          The source APK contains resource folders with invalid Android MCC qualifier mcc9999.
-          AAPT2 rejects those folder names during rebuild. Only these invalid resource configurations
-          are excluded; their original files are preserved in excluded-invalid-mcc-resources.zip.
-          Other decoded resources are retained.
+          Invalid resource qualifiers containing mcc9999 are excluded only when present.
+          Any excluded files are preserved in excluded-invalid-mcc-resources.zip.
+          If the source APK no longer contains these folders, no resource folders are excluded.
           EOF
 
-      - name: Upload share-location test APK
+      - name: Upload share-location APK
         uses: actions/upload-artifact@v4
         with:
-          name: Google-Maps-Clone-ShareLocation-Test
+          name: Google-Maps-Clone-ShareLocation
           path: |
-            dist/Google_Maps_Clone-ShareLocation-Test.apk
+            dist/Google_Maps_Clone-ShareLocation.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
+            dist/SIGNING_CERTIFICATE.txt
+            dist/DEX_MERGE_NOTE.txt
             dist/RESOURCE_COMPATIBILITY_NOTE.txt
             dist/excluded-invalid-mcc-resources.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
