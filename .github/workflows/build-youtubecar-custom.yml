@@ -41,6 +41,26 @@ jobs:
           apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
           mkdir -p dist
           sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.jpg > dist/SOURCE_SHA256SUMS.txt
+      - name: Collect bookmark source evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/smali evidence/layout evidence/values
+          for root in decoded/smali*; do
+            for cls in com/otonoj1301/ytcar/ui/BookmarkStore.smali com/otonoj1301/ytcar/ui/BookmarkFaviconLoader.smali com/otonoj1301/ytcar/MainActivity.smali com/otonoj1301/ytcar/ui/PlayerScreen.smali; do
+              if [[ -f "$root/$cls" ]]; then cp "$root/$cls" "evidence/smali/$(basename "$root")-$(basename "$cls")"; fi
+            done
+          done
+          for f in phone_home.xml player.xml car_bookmark_item.xml site_launcher_item.xml; do
+            [[ ! -f "decoded/res/layout/$f" ]] || cp "decoded/res/layout/$f" evidence/layout/
+          done
+          for f in strings.xml ids.xml arrays.xml public.xml; do
+            [[ ! -f "decoded/res/values/$f" ]] || cp "decoded/res/values/$f" evidence/values/
+          done
+          find decoded/res/drawable* decoded/res/mipmap* -maxdepth 1 -type f 2>/dev/null | grep -Ei '/(ic_youtube|youtube|music|google|bookmark|favicon)' > evidence/icon-index.txt || true
+          grep -RniE 'youtube.?music|music\.youtube|google\.com|default|restoreDefaults|hasDefaultBookmarks' evidence/smali evidence/values > evidence/bookmark-hits.txt || true
+          zip -qr bookmark-source-evidence.zip evidence
+
       - name: Patch Waze integration, author labels and Donate portrait
         shell: bash
         run: |
@@ -118,6 +138,14 @@ jobs:
           Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
           EOF
           echo "APK_SIGNED_AND_VERIFIED"
+      - name: Upload bookmark source evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-Bookmark-Source-Evidence
+          path: bookmark-source-evidence.zip
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Commit finished APK to the feature branch
         shell: bash
         run: |
