@@ -1,0 +1,132 @@
+name: Build YouTubeCar with Waze background session
+
+on:
+  push:
+    branches: [port/waze-background]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout isolated port branch
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Decode the exact requested YouTubeCar APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_APK='YoutubeCar-v17 (1).apk'
+          test -s "$BASE_APK"
+          mkdir -p dist work "$HOME/.android"
+          sha256sum "$BASE_APK" | tee work/base-sha256.txt
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          printf '%s\n' '#!/usr/bin/env bash' 'exec java -jar /usr/local/bin/apktool.jar "$@"' > /usr/local/bin/apktool
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "$BASE_APK" -o decoded
+          python3 scripts/patch-waze-background.py decoded
+          echo "BASE_APK=$BASE_APK"
+          grep -n -A8 -B2 'Waze Mod chạy ngầm' decoded/res/layout/phone_home.xml
+          grep -n -A8 'WazeBackgroundInitProvider' decoded/AndroidManifest.xml
+
+      - name: Compile background session manager and settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          PLATFORM="$(find "$SDK/platforms" -mindepth 1 -maxdepth 1 -type d -name 'android-*' | sort -V | tail -n 1)"
+          ANDROID_JAR="$PLATFORM/android.jar"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -s "$ANDROID_JAR"
+          test -x "$BT/d8"
+          mkdir -p work/classes work/dex
+          javac -source 8 -target 8 -Xlint:-options \
+            -classpath "$ANDROID_JAR" \
+            -d work/classes \
+            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundManager.java \
+            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundInitProvider.java \
+            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundSettingsActivity.java
+          find work/classes -type f -name '*.class' -print | sort
+          mapfile -t CLASS_FILES < <(find work/classes -type f -name '*.class' | sort)
+          "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output work/dex "${CLASS_FILES[@]}"
+          test -s work/dex/classes.dex
+          echo "SDK_PLATFORM=$PLATFORM"
+          echo "BUILD_TOOLS=$BT"
+          echo "COMPILED_CLASSES=$(find work/classes -type f -name '*.class' | wc -l)"
+
+      - name: Rebuild APK and inject the additional DEX
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          apktool b decoded -o dist/unsigned.apk
+          MAX_DEX="$(python3 - <<'PY'
+          import re, zipfile
+          path='YoutubeCar-v17 (1).apk'
+          nums=[]
+          with zipfile.ZipFile(path) as z:
+              for name in z.namelist():
+                  m=re.fullmatch(r'classes(\\d*)\\.dex',name)
+                  if m:
+                      nums.append(int(m.group(1) or '1'))
+          if not nums:
+              raise SystemExit('No classes*.dex found in the base APK')
+          print(max(nums))
+          PY
+          )"
+          NEXT_DEX=$((MAX_DEX + 1))
+          DEX_NAME="classes${NEXT_DEX}.dex"
+          mkdir -p work/inject
+          cp work/dex/classes.dex "work/inject/$DEX_NAME"
+          (cd work/inject && zip -q "$GITHUB_WORKSPACE/dist/unsigned.apk" "$DEX_NAME")
+          "$BT/aapt" dump badging dist/unsigned.apk | head -n 3
+          "$BT/aapt" dump xmltree dist/unsigned.apk AndroidManifest.xml | grep -E 'WazeBackgroundInitProvider|WazeBackgroundSettingsActivity|com.waze|com.chisadin' | head -n 30
+          "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
+          keytool -genkeypair -v \
+            -keystore "$HOME/.android/ytcar-waze-background-test.keystore" \
+            -storepass android -keypass android \
+            -alias ytcar-waze-background -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=YouTubeCar Waze Background Test, OU=Gmod, O=Local Test, C=VN"
+          "$BT/apksigner" sign \
+            --ks "$HOME/.android/ytcar-waze-background-test.keystore" \
+            --ks-key-alias ytcar-waze-background \
+            --ks-pass pass:android --key-pass pass:android \
+            --out dist/YoutubeCar-v17-WazeBackground.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-WazeBackground.apk
+          sha256sum dist/YoutubeCar-v17-WazeBackground.apk | tee dist/SHA256SUMS.txt
+          cat > dist/INSTALL_NOTE.txt <<'EOF'
+          YouTubeCar v17 - Waze Mod background-session test build
+
+          Ported behavior:
+          - Optional automatic Waze Mod background session while YouTubeCar is in the foreground on phone or Android Auto.
+          - Optional mute flag applies only to the background session requested by YouTubeCar.
+          - Existing Waze Mod Data API client and alert overlay are retained.
+          - YouTubeCar does not launch the Waze UI. It accepts only a foreground-service PendingIntent returned by the selected Waze Mod host after validating its package and UID.
+          - Leaving YouTubeCar unbinds the session manager; it does not send a global stop command. Turning the setting off explicitly stops only the session requested by YouTubeCar.
+
+          Install note:
+          This CI build is signed with a temporary test certificate because the original APK signing key is not present in this repository. Android will not install it as an update over the original signed APK. To test, uninstall the existing YouTubeCar first; doing so may erase its app data. Back up any local app settings/data before uninstalling.
+          EOF
+          ls -lh dist/YoutubeCar-v17-WazeBackground.apk
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-WazeBackground
+          path: |
+            dist/YoutubeCar-v17-WazeBackground.apk
+            dist/INSTALL_NOTE.txt
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
