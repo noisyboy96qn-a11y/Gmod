@@ -53,6 +53,47 @@ def remove_instruction_range(path, method, start_token, end_token):
     del a[starts[0]:ends[0]+1]
     wr(path,"\\n".join(a)+"\\n")
 
+def remove_line_range_in_class(path, required_tokens, start_marker, end_marker):
+    a=rd(path).splitlines()
+    matches=[]
+    i=0
+    while i<len(a):
+        if not a[i].startswith(".method "): i+=1; continue
+        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
+        if j is None: die(f"{path}: unterminated method")
+        block=a[i:j+1]
+        if all(any(token in line for line in block) for token in required_tokens):
+            starts=[k for k,line in enumerate(block) if line.strip()==start_marker]
+            ends=[k for k,line in enumerate(block) if line.strip()==end_marker]
+            if len(starts)==1 and len(ends)==1 and ends[0]>starts[0]:
+                matches.append((i,j,block,starts[0],ends[0]))
+        i=j+1
+    if len(matches)!=1: die(f"{path}: expected one method containing {required_tokens}, found {len(matches)}")
+    i,j,block,start,end=matches[0]
+    block=block[:start]+block[end:]
+    a=a[:i]+block+a[j+1:]
+    wr(path,"\\n".join(a)+"\\n")
+
+def remove_waze_bring_to_front(path):
+    a=rd(path).splitlines()
+    matches=[]; i=0
+    while i<len(a):
+        if not a[i].startswith(".method "): i+=1; continue
+        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
+        if j is None: die(f"{path}: unterminated method")
+        block=a[i:j+1]
+        if "WazeBubbleView;->bringToFront()V" in "\\n".join(block):
+            starts=[k for k,line in enumerate(block) if "->wazeBubble:" in line]
+            ends=[k for k,line in enumerate(block) if "WazeBubbleView;->bringToFront()V" in line]
+            if len(starts)==1 and len(ends)==1 and ends[0]>=starts[0]:
+                matches.append((i,j,block,starts[0],ends[0]))
+        i=j+1
+    if len(matches)!=1: die(f"{path}: expected one Waze bringToFront method, found {len(matches)}")
+    i,j,block,start,end=matches[0]
+    del block[start:end+1]
+    a=a[:i]+block+a[j+1:]
+    wr(path,"\\n".join(a)+"\\n")
+
 def remove_waze_cleanup(path):
     a=rd(path).splitlines()
     client=[i for i,x in enumerate(a) if "WazeModClient;->release()V" in x]
@@ -84,9 +125,9 @@ def patch_player(d):
     if len(candidates)!=1: die(f"expected one Waze-enabled PlayerScreen smali, found {len(candidates)}")
     p=candidates[0]
     remove_waze_cleanup(p)
-    cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
-    cut(p,"compact(Z)V","    .line 865","    .line 866")
-    remove_instruction_range(p,"showFullViewPlayback(Z)V","->wazeBubble:","WazeBubbleView;->bringToFront()V")
+    remove_line_range_in_class(p,("WazeBubbleView;-><init>(Landroid/content/Context;)V","WazeModClient;->start()V"),".line 195",".line 208")
+    remove_line_range_in_class(p,("WazeBubbleView;->bringToFront()V",),".line 865",".line 866")
+    remove_waze_bring_to_front(p)
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
 def patch_manifest(d):
