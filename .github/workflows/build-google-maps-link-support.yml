@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/build-google-maps-link-support.yml"
       - "scripts/patch-maps-share-intent.py"
       - "patches/ShareLinkActivity.java"
   workflow_dispatch:
