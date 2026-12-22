@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.ltdat.ytcar.adblockpayload"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ltdat.ytcar.adblockpayload"
@@ -34,5 +34,5 @@ kotlin {
 }
 
 dependencies {
-    implementation("io.github.mlm-games:adblock:0.1.3")
+    implementation(files("libs/adblock-classes.jar"))
 }
