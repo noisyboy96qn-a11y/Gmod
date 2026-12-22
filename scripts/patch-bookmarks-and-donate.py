@@ -96,13 +96,14 @@ def patch_favicon_loader(decoded: Path) -> None:
         die(f"expected one BookmarkFaviconLoader.smali, found {len(candidates)}")
     path = candidates[0]
     text = read(path)
-    method = re.search(
-        r"(?ms)^\.method public load$",
-        text,
-    )
-    if not method:
+    signature = ".method public load(Ljava/lang/String;Landroid/widget/ImageView;)V"
+    method_start = text.find(signature)
+    if method_start < 0:
         die("BookmarkFaviconLoader.load method not found")
-    block = method.group(0)
+    method_end = text.find(".end method", method_start)
+    if method_end < 0:
+        die("BookmarkFaviconLoader.load end marker not found")
+    block = text[method_start:method_end + len(".end method")]
     if "bookmark_youtube_music" in block or "bookmark_google" in block: 
         print("PATCH_SKIP: custom bookmark favicon routing already present")
         return
@@ -146,7 +147,7 @@ def patch_favicon_loader(decoded: Path) -> None:
     :bookmark_network_favicon
 '''
     block2 = block2.replace(marker, code, 1)
-    write(path, text[:method.start()] + block2 + text[method.end():])
+    write(path, text[:method_start] + block2 + text[method_end + len(".end method"):])
     print("PATCH_OK: YouTube Music and Google use local high-resolution logos in both bookmark screens.")
 
 
