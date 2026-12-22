@@ -64,7 +64,7 @@ jobs:
         id: signing
         shell: bash
         env:
-          YT_CAR_SIGNING_BUNDLE_B64: \${{ secrets.YT_CAR_SIGNING_BUNDLE_B64 }}
+          YT_CAR_SIGNING_BUNDLE_B64: ${{ secrets.YT_CAR_SIGNING_BUNDLE_B64 }}
         run: |
           set -euo pipefail
           if [[ -z "\${YT_CAR_SIGNING_BUNDLE_B64:-}" ]]; then
