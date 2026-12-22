@@ -470,10 +470,14 @@ def patch_document_start(root: Path) -> None:
     index = block.index(feature_gate) + 1
     install = [
         "    # Register YouTube ad-response pruning before page JavaScript executes.",
-        '    const-string v1, "https://youtube.com"',
+        "    new-instance v1, Ljava/util/HashSet;",
+        "    invoke-direct {v1}, Ljava/util/HashSet;-><init>()V",
+        '    const-string v2, "https://youtube.com"',
+        "    invoke-interface {v1, v2}, Ljava/util/Set;->add(Ljava/lang/Object;)Z",
+        "    move-result v2",
         '    const-string v2, "https://*.youtube.com"',
-        "    invoke-static {v1, v2}, Lcom/otonoj1301/ytcar/core/VoiceCommand$ExternalSyntheticRecord0;->m(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Set;",
-        "    move-result-object v1",
+        "    invoke-interface {v1, v2}, Ljava/util/Set;->add(Ljava/lang/Object;)Z",
+        "    move-result v2",
         f"    invoke-static {{v0}}, {BRIDGE}->documentStartScript(Landroid/webkit/WebView;)Ljava/lang/String;",
         "    move-result-object v4",
         "    if-eqz v4, :ytcar_brave_doc_start_skip",
@@ -485,7 +489,7 @@ def patch_document_start(root: Path) -> None:
     ]
     block[index:index] = install
     lines[start:end + 1] = block
-    write(path, "\\n".join(lines) + "\\n")
+    write(path, "\n".join(lines) + "\n")
 
     patched = read(path)
     for token in (
