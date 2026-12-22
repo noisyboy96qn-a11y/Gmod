@@ -1,11 +1,12 @@
-name: Build Google Maps clone with short-link support
+name: Build Google Maps clone with shared-location support
 
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/build-google-maps-link-support.yml"
-      - "scripts/patch-maps-short-links.py"
+      - "scripts/patch-maps-share-intent.py"
+      - "patches/ShareLinkActivity.java"
   workflow_dispatch:
 
 permissions:
@@ -24,30 +25,60 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Download and decode release APK
+      - name: Download and decode original Release 1.0 APK
         shell: bash
         run: |
           set -euo pipefail
           APK_URL="https://github.com/noisyboy96qn-a11y/Gmod/releases/download/1.0/Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk"
-          curl -fL --retry 3 "$APK_URL" -o /tmp/google-maps-clone.apk
+          curl -fL --retry 3 "$APK_URL" -o /tmp/google-maps-clone-original.apk
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
-          apktool d -f /tmp/google-maps-clone.apk -o decoded
-          mkdir -p dist
+          apktool d -f /tmp/google-maps-clone-original.apk -o decoded
+          mkdir -p dist build/classes build/dex
 
-      - name: Add Maps short-link receiver
-        run: python3 scripts/patch-maps-short-links.py
+      - name: Add dedicated ACTION_SEND receiver
+        run: python3 scripts/patch-maps-share-intent.py
+
+      - name: Compile share receiver and merge DEX
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          ANDROID_JAR="$(find "$SDK/platforms" -mindepth 2 -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
+          test -n "$ANDROID_JAR"
+          javac -source 8 -target 8 -classpath "$ANDROID_JAR" \
+            -d build/classes patches/ShareLinkActivity.java
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 \
+            --output build/dex build/classes/com/google/android/maps/ShareLinkActivity.class
+          test -s build/dex/classes.dex
+          cp build/dex/classes.dex build/classes16.dex
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          apk = Path("dist/unsigned.apk")
+          dex = Path("build/classes16.dex")
+          if not apk.is_file():
+              raise SystemExit("Rebuilt base APK is missing.")
+          with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as z:
+              if "classes16.dex" in z.namelist():
+                  raise SystemExit("classes16.dex already exists; refusing duplicate DEX injection.")
+              z.write(dex, "classes16.dex")
+          with zipfile.ZipFile(apk, "r") as z:
+              if "classes16.dex" not in z.namelist():
+                  raise SystemExit("Share receiver DEX was not added to APK.")
+          print("DEX_MERGE_OK: classes16.dex contains ShareLinkActivity.")
+          PY
 
       - name: Rebuild, align, sign and verify
         shell: bash
         run: |
           set -euo pipefail
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK="$ANDROID_HOME"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          # The upstream APK contains resource folders with impossible MCC 9999
-          # qualifiers. AAPT2 refuses to compile them; preserve a copy and exclude
-          # only those unreachable configurations from this rebuild.
+          # The source APK has invalid MCC 9999 resource qualifiers rejected by AAPT2.
+          # Preserve those folders in an audit archive and omit only those invalid configs.
           python3 - <<'PY'
           from pathlib import Path
           import shutil
@@ -55,7 +86,7 @@ jobs:
           root = Path("decoded/res")
           excluded = sorted(p for p in root.iterdir() if p.is_dir() and "mcc9999" in p.name.lower())
           if not excluded:
-              raise SystemExit("Expected the known mcc9999 resource folders; refusing an unreviewed rebuild path.")
+              raise SystemExit("Expected known mcc9999 resource folders; refusing an unreviewed rebuild.")
           with zipfile.ZipFile("dist/excluded-invalid-mcc-resources.zip", "w", zipfile.ZIP_DEFLATED) as z:
               for folder in excluded:
                   for item in folder.rglob("*"):
@@ -63,44 +94,64 @@ jobs:
                           z.write(item, item.relative_to("decoded"))
                   shutil.rmtree(folder)
           print("EXCLUDED_INVALID_CONFIGS:", ", ".join(p.name for p in excluded))
-          print("RESOURCE_FILES_PRESERVED_IN_AUDIT_ZIP: dist/excluded-invalid-mcc-resources.zip")
           PY
           apktool b decoded -o dist/unsigned.apk
+          # Add the compiled receiver as the next dex file after the source's original dex files.
+          cp build/dex/classes.dex dist/classes16.dex
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          apk = Path("dist/unsigned.apk")
+          dex = Path("dist/classes16.dex")
+          with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as z:
+              if "classes16.dex" in z.namelist():
+                  raise SystemExit("Duplicate classes16.dex.")
+              z.write(dex, "classes16.dex")
+          with zipfile.ZipFile(apk, "r") as z:
+              names = set(z.namelist())
+              if "classes16.dex" not in names:
+                  raise SystemExit("Share receiver DEX missing after merge.")
+              if "classes15.dex" not in names:
+                  raise SystemExit("Expected original classes15.dex; verify dex numbering.")
+          print("DEX_MERGE_OK")
+          PY
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           mkdir -p "$HOME/.android"
           keytool -genkeypair -v \
-            -keystore "$HOME/.android/gmaps-test.keystore" \
+            -keystore "$HOME/.android/gmaps-share-test.keystore" \
             -storepass android -keypass android \
-            -alias gmaps-test -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Gmod Google Maps Test Build, OU=Android, O=Gmod, C=VN"
+            -alias gmaps-share-test -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Gmod Google Maps Share Test, OU=Android, O=Gmod, C=VN"
           "$BT/apksigner" sign \
-            --ks "$HOME/.android/gmaps-test.keystore" \
-            --ks-key-alias gmaps-test \
+            --ks "$HOME/.android/gmaps-share-test.keystore" \
+            --ks-key-alias gmaps-share-test \
             --ks-pass pass:android --key-pass pass:android \
-            --out dist/Google_Maps_Clone-ShortLinks-Test.apk dist/aligned.apk
-          "$BT/apksigner" verify --verbose --print-certs dist/Google_Maps_Clone-ShortLinks-Test.apk
-          sha256sum /tmp/google-maps-clone.apk dist/Google_Maps_Clone-ShortLinks-Test.apk > dist/SHA256SUMS.txt
-          cat > dist/RESOURCE_COMPATIBILITY_NOTE.txt <<'EOF'
-          The source APK includes resource directories using invalid Android MCC qualifier mcc9999.
-          AAPT2 rejects those directory names during resource compilation. Only those unreachable
-          resource configurations were excluded from this rebuild; a copy is supplied as
-          excluded-invalid-mcc-resources.zip for audit. All other decoded resources are retained.
-          EOF
+            --out dist/Google_Maps_Clone-ShareLocation-Test.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/Google_Maps_Clone-ShareLocation-Test.apk
+          sha256sum /tmp/google-maps-clone-original.apk dist/Google_Maps_Clone-ShareLocation-Test.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
-          Base: Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk (Release 1.0)
-          Change: Add HTTP and HTTPS VIEW/BROWSABLE intent filters for maps.app.goo.gl on com.google.android.maps.MapsActivity.
-          Preserved: Existing geo:, google.navigation:, google.maps:, www.google.com/maps and maps.google.* filters.
+          Base: Original Google_Maps clone APK from Release 1.0.
+          Change: Added a dedicated ShareLinkActivity with ACTION_SEND + text/plain.
+          Handling: Extract Google Maps URLs from shared text; resolve maps.app.goo.gl / goo.gl/maps redirects on a background thread; explicitly pass the resolved URL to the original MapsActivity using ACTION_VIEW.
+          Preserved: Original MapsActivity, package name, original VIEW filters, geo: and google.navigation: handlers. No maps.app.goo.gl VIEW filter was added.
           Signing: New temporary test signing key generated by GitHub Actions.
-          Install: This APK will not update an installed copy signed with another key. Uninstall the previous clone before installing; local app data may be removed.
-          Limitation: Google-owned web domains are not verified for this cloned package. Android may still require manual link association; this patch does not bypass Android App Links verification.
+          Install: This APK cannot update a copy signed with a different certificate. Uninstalling the previous clone may remove its local data; back up first.
+          Test: In the official Google Maps app, open a place, tap Share, and choose this clone. The clone should open the shared place.
+          Limitation: Build/signing verification does not prove device navigation behavior; test the share flow on the phone.
+          EOF
+          cat > dist/RESOURCE_COMPATIBILITY_NOTE.txt <<'EOF'
+          The source APK contains resource folders with invalid Android MCC qualifier mcc9999.
+          AAPT2 rejects those folder names during rebuild. Only these invalid resource configurations
+          are excluded; their original files are preserved in excluded-invalid-mcc-resources.zip.
+          Other decoded resources are retained.
           EOF
 
-      - name: Upload test APK
+      - name: Upload share-location test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Google-Maps-Clone-ShortLinks-Test
+          name: Google-Maps-Clone-ShareLocation-Test
           path: |
-            dist/Google_Maps_Clone-ShortLinks-Test.apk
+            dist/Google_Maps_Clone-ShareLocation-Test.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/RESOURCE_COMPATIBILITY_NOTE.txt
