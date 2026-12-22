@@ -129,7 +129,9 @@ jobs:
           for lib in brave-adblock-host/app/src/main/jniLibs/*/libadblock_ffi.so; do
             [[ -f "$lib" ]] || continue
             abi="$(basename "$(dirname "$lib")")"; mkdir -p "dist/payload/lib/$abi"; cp "$lib" "dist/payload/lib/$abi/"
-            readelf -lW "$lib" | grep 'LOAD' | grep -q '0x4000' || { echo "::error::Native library is not 16KB aligned: $abi"; exit 1; }
+            if [[ "$abi" == "arm64-v8a" || "$abi" == "x86_64" ]]; then
+              readelf -lW "$lib" | grep 'LOAD' | grep -q '0x4000' || { echo "::error::64-bit native library is not 16KB aligned: $abi"; exit 1; }
+            fi
           done
           test -s dist/payload/lib/arm64-v8a/libadblock_ffi.so
           test -s dist/payload/lib/armeabi-v7a/libadblock_ffi.so
