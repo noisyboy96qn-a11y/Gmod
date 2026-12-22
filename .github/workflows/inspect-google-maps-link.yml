@@ -51,35 +51,37 @@ jobs:
           import xml.etree.ElementTree as ET
 
           report = []
-          manifest = Path("decoded/AndroidManifest.xml")
-          root = ET.parse(manifest).getroot()
+          root = ET.parse("decoded/AndroidManifest.xml").getroot()
           A = "{http://schemas.android.com/apk/res/android}"
           report.append("=== PACKAGE ===")
           report.append("package=" + root.attrib.get("package", ""))
           app = root.find("application")
           report.append("application=" + str(app.attrib if app is not None else None))
-          report.append("\\n=== ACTIVITIES / INTENT FILTERS ===")
+          report.append("")
+          report.append("=== ACTIVITIES / INTENT FILTERS ===")
           if app is not None:
               for tag in list(app):
                   if tag.tag not in ("activity", "activity-alias", "service", "receiver"):
                       continue
-                  name = tag.attrib.get(A+"name", "")
-                  exported = tag.attrib.get(A+"exported", "(implicit)")
-                  report.append(f"\\n[{tag.tag}] {name} exported={exported}")
+                  name = tag.attrib.get(A + "name", "")
+                  exported = tag.attrib.get(A + "exported", "(implicit)")
+                  report.append("")
+                  report.append(f"[{tag.tag}] {name} exported={exported}")
                   for f in tag.findall("intent-filter"):
-                      actions = [x.attrib.get(A+"name", "") for x in f.findall("action")]
-                      cats = [x.attrib.get(A+"name", "") for x in f.findall("category")]
+                      actions = [x.attrib.get(A + "name", "") for x in f.findall("action")]
+                      cats = [x.attrib.get(A + "name", "") for x in f.findall("category")]
                       datas = [x.attrib for x in f.findall("data")]
-                      report.append(f"  priority={f.attrib.get(A+'priority','0')} actions={actions} categories={cats} data={datas}")
-          report.append("\\n=== URI / INTENT CODE SEARCH ===")
+                      report.append(f"  priority={f.attrib.get(A + 'priority', '0')} actions={actions} categories={cats} data={datas}")
+          report.append("")
+          report.append("=== URI / INTENT CODE SEARCH ===")
           patterns = [
-              r"getData\\(\\)Landroid/net/Uri;",
-              r"getIntent\\(\\)Landroid/content/Intent;",
-              r"onNewIntent",
-              r"google\\.com/maps|maps\\.google\\.com|maps\\.app\\.goo\\.gl",
-              r"geo:|comgooglemaps",
-              r"android\\.intent\\.action\\.VIEW",
-              r"startActivity",
+              "getData",
+              "getIntent",
+              "onNewIntent",
+              "google.com/maps|maps.google.com|maps.app.goo.gl",
+              "geo:|comgooglemaps",
+              "android.intent.action.VIEW",
+              "startActivity",
           ]
           files = list(Path("decoded").glob("smali*/**/*.smali"))
           counts = {p: 0 for p in patterns}
@@ -97,12 +99,14 @@ jobs:
                               selected.append(f"{i}: {line.strip()[:240]}")
                           break
               if selected:
-                  report.append(f"\\n-- {file} --")
+                  report.append("")
+                  report.append(f"-- {file} --")
                   report.extend(selected)
-          report.append("\\n=== SEARCH COUNTS ===")
+          report.append("")
+          report.append("=== SEARCH COUNTS ===")
           report.extend(f"{p}: {n}" for p, n in counts.items())
-          Path("output/deep-link-report.txt").write_text("\\n".join(report), encoding="utf-8")
-          print("\\n".join(report[:260]))
+          Path("output/deep-link-report.txt").write_text(chr(10).join(report), encoding="utf-8")
+          print(chr(10).join(report[:260]))
           PY
 
       - name: Upload inspection report
