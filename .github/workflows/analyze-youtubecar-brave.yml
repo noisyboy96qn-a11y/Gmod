@@ -2,7 +2,7 @@ name: Analyze YouTubeCar v17 for Brave Adblock
 
 on:
   push:
-    branches: [feature/youtubecar-brave-adblock]
+    branches: [feature/youtubecar-v18-9-phone-media-unlock]
     paths:
       - ".github/workflows/analyze-youtubecar-brave.yml"
       - "scripts/analyze-youtubecar-brave.py"
@@ -20,7 +20,7 @@ jobs:
       - name: Checkout experimental branch
         uses: actions/checkout@v4
         with:
-          ref: feature/youtubecar-brave-adblock
+          ref: feature/youtubecar-v18-9-phone-media-unlock
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
