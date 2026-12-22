@@ -7,7 +7,6 @@ on:
       - ".github/workflows/build-google-maps-link-support.yml"
       - "scripts/patch-maps-share-intent.py"
       - "patches/ShareLinkActivity.java"
-      - "docs/GOOGLE_MAPS_UPDATE_PROCESS.md"
   workflow_dispatch:
     inputs:
       release_tag:
