@@ -137,8 +137,8 @@ def patch_player(d):
     if len(candidates)!=1: die(f"expected one Waze-enabled PlayerScreen smali, found {len(candidates)}")
     p=candidates[0]
     remove_unique_source_range(p,".line 1215",".line 1217")
-    remove_unique_source_range(p,".line 808",".line 809")
     remove_unique_source_range(p,".line 865",".line 866")
+    remove_waze_bring_to_front(p)
     remove_unique_source_range(p,".line 195",".line 208")
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
