@@ -55,7 +55,20 @@ def patch_bookmark_store(decoded: Path) -> None:
     if "youtube_music_google_initialized" in block:
         print("PATCH_SKIP: bookmark migration already present")
         return
-    marker = "    :cond_6\n    return-void\n.end method"
+    # Keep a stable reference to constructor 'this'. The original method reuses p0
+    # as an Editor register in the Facebook migration branch before reaching :cond_6.
+    locals_match = re.search(r"(?m)^    \.locals (\\d+)$", block)
+    if not locals_match or locals_match.group(1) != "8":
+        die("BookmarkStore constructor local-register baseline changed")
+    block, count = re.subn(r"(?m)^    \.locals 8$", "    .locals 9", block, count=1)
+    if count != 1:
+        die("could not reserve a stable constructor register")
+    super_call = "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\\n"
+    if block.count(super_call) != 1:
+        die("BookmarkStore constructor superclass call changed")
+    block = block.replace(super_call, super_call + "    move-object v8, p0\\n", 1)
+
+    marker = "    :cond_6\\n    return-void\\n.end method"
     if block.count(marker) != 1:
         die("BookmarkStore constructor migration insertion point changed")
     migration = '''    :cond_6
@@ -65,6 +78,9 @@ def patch_bookmark_store(decoded: Path) -> None:
     invoke-interface {p1, v0, v1}, Landroid/content/SharedPreferences;->getBoolean(Ljava/lang/String;Z)Z
     move-result v2
     if-nez v2, :cond_7
+
+    # Restore constructor 'this': the source constructor can overwrite p0 with an Editor.
+    move-object p0, v8
 
     # save() de-duplicates by URL and prepends, so save Google first, then YouTube Music.
     const-string v2, "Google"
@@ -86,8 +102,11 @@ def patch_bookmark_store(decoded: Path) -> None:
     return-void
 .end method'''
     block2 = block.replace(marker, migration, 1)
+    # Verify the 'this' register is saved and restored before any BookmarkStore call.
+    if "move-object v8, p0" not in block2 or "move-object p0, v8" not in block2:
+        die("BookmarkStore constructor instance-register preservation failed")
     write(path, text[:method_start] + block2 + text[method_end + len(".end method"):])
-    print("PATCH_OK: one-time migration adds YouTube Music and Google while preserving existing bookmark data.")
+    print("PATCH_OK: bookmark migration preserves constructor instance register and existing saved entries.")
 
 
 def patch_favicon_loader(decoded: Path) -> None:
