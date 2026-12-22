@@ -44,13 +44,14 @@ def patch_bookmark_store(decoded: Path) -> None:
         die(f"expected one BookmarkStore.small, found {len(candidates)}")
     path = candidates[0]
     text = read(path)
-    method = re.search(
-        r"(?ms)^\.method public constructor <init>\(Landroid/content/Context;\)V\n.*?^\.end method$",
-        text,
-    )
-    if not method:
-        die("BookmarkStore constructor not found")
-    block = method.group(0)
+    signature = ".method public load(Ljava/lang/String;Landroid/widget/ImageView;)V"
+    method_start = text.find(signature)
+    if method_start < 0:
+        die("BookmarkFaviconLoader.load method not found")
+    method_end = text.find(".end method", method_start)
+    if method_end < 0:
+        die("BookmarkFaviconLoader.load end marker not found")
+    block = text[method_start:method_end + len(".end method")]
     if "youtube_music_google_initialized" in block:
         print("PATCH_SKIP: bookmark migration already present")
         return
@@ -85,7 +86,7 @@ def patch_bookmark_store(decoded: Path) -> None:
     return-void
 .end method'''
     block2 = block.replace(marker, migration, 1)
-    write(path, text[:method.start()] + block2 + text[method.end():])
+    write(path, text[:method_start] + block2 + text[method_end + len(".end method"):])
     print("PATCH_OK: one-time migration adds YouTube Music and Google while preserving existing bookmark data.")
 
 
