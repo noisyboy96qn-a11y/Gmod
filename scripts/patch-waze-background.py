@@ -5,7 +5,6 @@ import xml.etree.ElementTree as ET
 
 root = Path(sys.argv[1])
 manifest_path = root / "AndroidManifest.xml"
-layout_path = root / "res/layout/phone_home.xml"
 main_smali_path = root / "smali/com/otonoj1301/ytcar/MainActivity.smali"
 client_smali_path = root / "smali/com/otonoj1301/ytcar/waze/WazeModClient.smali"
 connection_smali_path = root / "smali/com/otonoj1301/ytcar/waze/WazeModClient$2.smali"
@@ -14,73 +13,59 @@ ANDROID = "http://schemas.android.com/apk/res/android"
 ET.register_namespace("android", ANDROID)
 A = lambda name: "{" + ANDROID + "}" + name
 
-# Make the selected Waze Mod package visible to package-manager queries.
+# Retain package visibility for Waze Mod variants.
 tree = ET.parse(manifest_path)
 manifest = tree.getroot()
 queries = manifest.find("queries")
 if queries is None:
     queries = ET.Element("queries")
     manifest.insert(0, queries)
-
-existing_packages = {node.get(A("name")) for node in queries.findall("package")}
+existing = {node.get(A("name")) for node in queries.findall("package")}
 for package in ("com.waze", "com.chisadin.wazemod", "com.chisadin.linhtinh"):
-    if package not in existing_packages:
+    if package not in existing:
         ET.SubElement(queries, "package", {A("name"): package})
 
 application = manifest.find("application")
 if application is None:
     raise SystemExit("AndroidManifest.xml has no application element")
 
-# The session is attached to the existing Waze Data API connection, not an
-# Activity lifecycle provider. Ensure the previous experimental provider is absent.
-provider_name = "com.otonoj1301.ytcar.waze.WazeBackgroundInitProvider"
-for node in list(application.findall("provider")):
-    if node.get(A("name")) == provider_name:
+# Remove the experimental settings activity/provider. The app now always
+# starts the background session; no on/off or mute controls are exposed.
+for node in list(application.findall("activity")):
+    if node.get(A("name")) == "com.otonoj1301.ytcar.waze.WazeBackgroundSettingsActivity":
         application.remove(node)
-
-activity_name = "com.otonoj1301.ytcar.waze.WazeBackgroundSettingsActivity"
-if not any(a.get(A("name")) == activity_name for a in application.findall("activity")):
-    ET.SubElement(application, "activity", {
-        A("name"): activity_name,
-        A("exported"): "false",
-        A("screenOrientation"): "portrait",
-        A("theme"): "@style/Theme.YTCar.Phone",
-    })
-
+for node in list(application.findall("provider")):
+    if node.get(A("name")) == "com.otonoj1301.ytcar.waze.WazeBackgroundInitProvider":
+        application.remove(node)
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
 
-# Put a clearly visible settings button directly in the existing Waze Mod card.
-layout = layout_path.read_text(encoding="utf-8")
-needle = '<TextView android:text="@string/waze_display_preview" style="@style/PhonePermissionGroupTitle" />'
-row = '''<Button android:layout_width="fill_parent" android:layout_height="wrap_content" android:layout_marginTop="12.0dip" android:onClick="openWazeBackgroundSettings" android:text="Cài đặt chạy nền Waze Mod" style="@style/PhoneActionButton" />
-                        '''
-if "openWazeBackgroundSettings" not in layout:
-    if layout.count(needle) != 1:
-        raise SystemExit("Unexpected phone_home.xml Waze preview anchor count")
-    layout = layout.replace(needle, row + needle, 1)
-layout_path.write_text(layout, encoding="utf-8")
+# The Waze permission request must include BACKGROUND_SESSION=true, exactly
+# as Google Maps clone does; this grants the separate Waze background-session
+# capability in the same access flow as its normal Data API permission.
+main = main_smali_path.read_text(encoding="utf-8")
+old_request = '''    invoke-virtual {v1, p1}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
 
-# Open the settings activity from the new button.
-main_smali = main_smali_path.read_text(encoding="utf-8")
-method_signature = ".method public openWazeBackgroundSettings(Landroid/view/View;)V"
-if method_signature not in main_smali:
-    method = '''
-.method public openWazeBackgroundSettings(Landroid/view/View;)V
-    .locals 2
+    move-result-object p1
 
-    new-instance v0, Landroid/content/Intent;
-    const-class v1, Lcom/otonoj1301/ytcar/waze/WazeBackgroundSettingsActivity;
-    invoke-direct {v0, p0, v1}, Landroid/content/Intent;-><init>(Landroid/content/Context;Ljava/lang/Class;)V
-    invoke-virtual {p0, v0}, Lcom/otonoj1301/ytcar/MainActivity;->startActivity(Landroid/content/Intent;)V
+    invoke-virtual {v0, p1}, Landroidx/activity/result/ActivityResultLauncher;->launch(Ljava/lang/Object;)V'''
+new_request = '''    invoke-virtual {v1, p1}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
 
-    return-void
-.end method
-'''
-    main_smali = main_smali.rstrip() + "\n" + method
-main_smali_path.write_text(main_smali, encoding="utf-8")
+    move-result-object p1
 
-# Hook the existing WazeModClient Binder connection. This reuses the exact
-# Binder already used for alert data and works in PlayerScreen on phone and AA.
+    const-string v2, "com.wazemod.api.extra.BACKGROUND_SESSION"
+    const/4 v1, 0x1
+    invoke-virtual {p1, v2, v1}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Z)Landroid/content/Intent;
+    move-result-object p1
+
+    invoke-virtual {v0, p1}, Landroidx/activity/result/ActivityResultLauncher;->launch(Ljava/lang/Object;)V'''
+if old_request not in main:
+    if "com.wazemod.api.extra.BACKGROUND_SESSION" not in main:
+        raise SystemExit("Could not find MainActivity.requestWazeAccess launch anchor")
+else:
+    main = main.replace(old_request, new_request, 1)
+main_smali_path.write_text(main, encoding="utf-8")
+
+# Hook the same Binder used by WazeModClient for reading alert data.
 connection = connection_smali_path.read_text(encoding="utf-8")
 if "WazeBackgroundManager;->onApiConnected" not in connection:
     old_head = '''.method public onServiceConnected(Landroid/content/ComponentName;Landroid/os/IBinder;)V
@@ -118,7 +103,7 @@ if "WazeBackgroundManager;->onApiConnected" not in connection:
         raise SystemExit("Could not find Waze Data API registerListener anchor")
     connection = connection.replace(anchor, insert, 1)
 
-# Clear the background-session controller when the existing Binder disconnects.
+if "WazeBackgroundManager;->onApiDisconnected" not in connection:
     disconnected = '''.method public onServiceDisconnected(Landroid/content/ComponentName;)V
     .locals 1
 
@@ -136,8 +121,7 @@ if "WazeBackgroundManager;->onApiConnected" not in connection:
     connection = connection.replace(disconnected, disconnected_new, 1)
 connection_smali_path.write_text(connection, encoding="utf-8")
 
-# Also clear on explicit WazeModClient.stop()/release(), because unbindService
-# does not guarantee onServiceDisconnected will be delivered.
+# Stop the manager heartbeat when YouTubeCar releases its ordinary API client.
 client = client_smali_path.read_text(encoding="utf-8")
 stop_head = '''.method public stop()V
     .locals 2
@@ -151,18 +135,19 @@ stop_new = '''.method public stop()V
 
     .line 92
 '''
-if stop_head in client and "WazeBackgroundManager;->onApiDisconnected" not in client:
+if "WazeBackgroundManager;->onApiDisconnected" not in client:
+    if stop_head not in client:
+        raise SystemExit("Could not find WazeModClient.stop()")
     client = client.replace(stop_head, stop_new, 1)
-elif stop_head not in client:
-    raise SystemExit("Could not find WazeModClient.stop()")
 client_smali_path.write_text(client, encoding="utf-8")
 
-# Validate edited XML and both Binder hook points before Apktool rebuilds.
 ET.parse(manifest_path)
-if "openWazeBackgroundSettings" not in layout_path.read_text(encoding="utf-8"):
-    raise SystemExit("Waze background settings button was not inserted")
+if "com.wazemod.api.extra.BACKGROUND_SESSION" not in main_smali_path.read_text(encoding="utf-8"):
+    raise SystemExit("Background-session permission extra was not added")
 if "WazeBackgroundManager;->onApiConnected" not in connection_smali_path.read_text(encoding="utf-8"):
-    raise SystemExit("Existing Data API Binder connection was not hooked")
+    raise SystemExit("Waze Data API Binder hook was not added")
 if "WazeBackgroundManager;->onApiDisconnected" not in client_smali_path.read_text(encoding="utf-8"):
-    raise SystemExit("Waze Data API disconnect was not hooked")
-print("WAZE_BACKGROUND_EXISTING_BINDER_PATCH_OK: same Binder, no second binding")
+    raise SystemExit("Waze Data API release hook was not added")
+if "WazeBackgroundSettingsActivity" in manifest_path.read_text(encoding="utf-8"):
+    raise SystemExit("Experimental settings activity remains in manifest")
+print("WAZE_BACKGROUND_ALWAYS_ON_PATCH_OK")
