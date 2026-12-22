@@ -6,7 +6,7 @@ on:
     paths:
       - ".github/workflows/build-youtubecar-custom.yml"
       - "scripts/patch-youtubecar-no-waze.py"
-      - "assets/donate-profile.webp"
+      - "assets/donate-profile.jpg"
       - "keys/youtubecar-key-transfer-public.pem"
       - "YoutubeCar-v17 (1).apk"
   workflow_dispatch:
@@ -33,19 +33,19 @@ jobs:
         run: |
           set -euo pipefail
           test -s "YoutubeCar-v17 (1).apk"
-          test -s assets/donate-profile.webp
+          test -s assets/donate-profile.jpg
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
           apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
           mkdir -p dist
-          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.webp > dist/SOURCE_SHA256SUMS.txt
+          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.jpg > dist/SOURCE_SHA256SUMS.txt
       - name: Patch Waze integration, author labels and Donate portrait
         shell: bash
         run: |
           set -euo pipefail
           python3 -m pip install --quiet Pillow
-          python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.webp
+          python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.jpg
       - name: Rebuild and verify APK package
         shell: bash
         run: |
