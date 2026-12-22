@@ -52,7 +52,7 @@ jobs:
           echo "JADX=$JADX" >> "$GITHUB_ENV"
           "$JADX" --version
           sha256sum 'YoutubeCar-v17 (1).apk' work/GoogleMapsClone.apk | tee work/apk-sha256.txt
-          unzip -l work/GoogleMapsClone.apk | grep -E 'classes[0-9]*\\.dex' | tail -n 5
+          unzip -Z1 work/GoogleMapsClone.apk | grep -E 'classes[0-9]*\.dex' | tail -n 5 || true
 
       - name: Decode manifests and resources without smali
         shell: bash
@@ -68,7 +68,7 @@ jobs:
             cat work/maps-apktool/AndroidManifest.xml
             echo
             echo '=== APKTOOL STRING REFERENCES ==='
-            grep -RinE 'waze|com\\.waze|Tự động chạy Waze|chạy ngầm|chạy nền' work/youtube-apktool/res work/maps-apktool/res 2>/dev/null | head -n 1600 || true
+            grep -RinE 'waze|com\.waze|Tự động chạy Waze|chạy ngầm|chạy nền' work/youtube-apktool/res work/maps-apktool/res 2>/dev/null | head -n 1600 || true
           } > work/manifests-and-resources.txt
 
       - name: Extract DEX strings and decompile YouTubeCar
@@ -84,14 +84,14 @@ jobs:
               out.mkdir(exist_ok=True)
               with ZipFile(apk) as z:
                   for name in z.namelist():
-                      if re.fullmatch(r'classes[0-9]*\\.dex',name):
+                      if re.fullmatch(r'classes[0-9]*\.dex',name):
                           (out/Path(name).name).write_bytes(z.read(name))
           PY
           : > work/dex-string-hits.txt
           for DEX in work/youtube-dex/*.dex work/maps-dex/*.dex; do
             [ -f "$DEX" ] || continue
             echo "===== $DEX =====" >> work/dex-string-hits.txt
-            strings -a "$DEX" | grep -iE 'waze|com\\.waze|background|foreground|startService|stopService|AccessibilityService|BOOT_COMPLETED|launch.*package|package.*launch' | head -n 1500 >> work/dex-string-hits.txt || true
+            strings -a "$DEX" | grep -iE 'waze|com\.waze|background|foreground|startService|stopService|AccessibilityService|BOOT_COMPLETED|launch.*package|package.*launch' | head -n 1500 >> work/dex-string-hits.txt || true
           done
           timeout 300 "$JADX" --show-bad-code --threads-count 6 -d work/youtube-jadx 'YoutubeCar-v17 (1).apk' > work/youtube-jadx.log 2>&1 || true
           mkdir -p work/youtube-waze-sources
@@ -102,7 +102,7 @@ jobs:
           dst=Path('work/youtube-waze-sources')
           for f in src.rglob('*.java') if src.exists() else []:
               s=f.read_text(encoding='utf-8',errors='ignore')
-              if re.search(r'waze|com\\.waze',s,re.I):
+              if re.search(r'waze|com\.waze',s,re.I):
                   target=dst/f.relative_to(src)
                   target.parent.mkdir(parents=True,exist_ok=True)
                   shutil.copy2(f,target)
