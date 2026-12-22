@@ -56,7 +56,7 @@ jobs:
           javac -source 8 -target 8 -Xlint:-options \
             -classpath "$ANDROID_JAR" \
             -d work/classes \
-            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundManager.java \
+            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundManager.java
           find work/classes -type f -name '*.class' -print | sort
           mapfile -t CLASS_FILES < <(find work/classes -type f -name '*.class' | sort)
           "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output work/dex "${CLASS_FILES[@]}"
