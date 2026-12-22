@@ -156,5 +156,7 @@ jobs:
             inspection-sha256.txt
             source-badging.txt
             source-signature.txt
+            waze-smali-evidence.zip
+            waze-smali-index.txt
           if-no-files-found: error
           retention-days: 14
