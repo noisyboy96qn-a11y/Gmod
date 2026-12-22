@@ -57,18 +57,18 @@ def patch_bookmark_store(decoded: Path) -> None:
         return
     # Keep a stable reference to constructor 'this'. The original method reuses p0
     # as an Editor register in the Facebook migration branch before reaching :cond_6.
-    locals_match = re.search(r"(?m)^    \.locals (\\d+)$", block)
-    if not locals_match or locals_match.group(1) != "8":
+    locals_lines = [line.strip() for line in block.splitlines() if line.strip().startswith(".locals ")]
+    if locals_lines != [".locals 8"]:
         die("BookmarkStore constructor local-register baseline changed")
-    block, count = re.subn(r"(?m)^    \.locals 8$", "    .locals 9", block, count=1)
+    block = block.replace("    .locals 8", "    .locals 9", 1)
     if count != 1:
         die("could not reserve a stable constructor register")
-    super_call = "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\\n"
+    super_call = "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V"
     if block.count(super_call) != 1:
         die("BookmarkStore constructor superclass call changed")
-    block = block.replace(super_call, super_call + "    move-object v8, p0\\n", 1)
+    block = block.replace(super_call, super_call + chr(10) + "    move-object v8, p0", 1)
 
-    marker = "    :cond_6\\n    return-void\\n.end method"
+    marker = "    :cond_6" + chr(10) + "    return-void" + chr(10) + ".end method"
     if block.count(marker) != 1:
         die("BookmarkStore constructor migration insertion point changed")
     migration = '''    :cond_6
