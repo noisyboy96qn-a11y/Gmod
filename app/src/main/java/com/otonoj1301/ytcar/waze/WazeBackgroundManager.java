@@ -141,7 +141,7 @@ final class WazeBackgroundManager implements ServiceConnection,
         try {
             bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE);
             Log.i(TAG, "bind " + host + ": " + bound);
-        } catch (SecurityException | RuntimeException error) {
+        } catch (RuntimeException error) {
             bound = false;
             Log.w(TAG, "Cannot bind background Waze session", error);
         }
