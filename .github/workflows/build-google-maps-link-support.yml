@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/workflows/build-google-maps-link-support.yml"
       - "scripts/patch-maps-share-intent.py"
       - "patches/ShareLinkActivity.java"
   workflow_dispatch:
@@ -148,6 +149,8 @@ jobs:
           set -euo pipefail
           SDK="$ANDROID_HOME"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          source "$HOME/.android/gmaps-signing/signing.properties"
+          export GMAPS_SIGNING_STORE_PASSWORD GMAPS_SIGNING_KEY_ALIAS GMAPS_SIGNING_KEY_PASSWORD
           ANDROID_JAR="$(find "$SDK/platforms" -mindepth 2 -maxdepth 2 -name android.jar | sort -V | tail -n 1)"
           test -n "$ANDROID_JAR"
           javac -source 8 -target 8 -classpath "$ANDROID_JAR"             -d build/classes patches/ShareLinkActivity.java
@@ -180,7 +183,6 @@ jobs:
               echo "::error title=Invalid signing bundle::Missing ${name} in signing bundle."
               exit 1
             fi
-            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
           done
           keytool -list -storetype PKCS12 -keystore "$SIGNING_DIR/gmaps-share.keystore" \
             -storepass "$GMAPS_SIGNING_STORE_PASSWORD" \
@@ -261,6 +263,8 @@ jobs:
           print(f"DEX_MERGE_OK: added {next_name} after original index {max_index}")
           PY
 
+          ADDED_DEX="$(sed -n 's/^Share receiver DEX added as: //p' dist/DEX_MERGE_NOTE.txt)"
+          test -n "$ADDED_DEX"
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           "$BT/apksigner" sign \
             --ks "$HOME/.android/gmaps-signing/gmaps-share.keystore" \
