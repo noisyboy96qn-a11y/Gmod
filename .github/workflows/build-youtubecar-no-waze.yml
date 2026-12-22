@@ -109,9 +109,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-                    from pathlib import Path
+          python3 - <<'PY'
+          from pathlib import Path
           import re, shutil
-          
+
           root = Path("decoded")
           dest = Path("smali-evidence")
           if dest.exists():
@@ -127,9 +128,9 @@ jobs:
                   except OSError:
                       continue
                   rel = p.relative_to(smali_root)
-                  low = data.lower()
                   is_main = p.name.startswith("MainActivity")
-                  is_waze_pkg = "/waze/" in ("/"+rel.as_posix().lower()) or "/com/wazemod/api/" in ("/"+rel.as_posix().lower())
+                  lower_path = "/" + rel.as_posix().lower()
+                  is_waze_pkg = "/waze/" in lower_path or "/com/wazemod/api/" in lower_path
                   mentions = bool(re.search(r"waze|com/wazemod|com\\.wazemod", data, re.I))
                   if is_waze_pkg or is_main or mentions:
                       target = dest / smali_root.name / rel
@@ -142,7 +143,7 @@ jobs:
           print("SMALI_ROOTS:", ", ".join(p.name for p in smali_roots))
           print("COPIED_CLASSES:", len(hits))
           print("\\n".join(classes))
-          
+          PY
           zip -qr waze-smali-evidence.zip smali-evidence waze-smali-index.txt
 
       - name: Upload inspection report for precise patching
