@@ -1,4 +1,4 @@
-name: Build YouTubeCar with Waze background session
+name: Build YouTubeCar with Waze always-on background session
 
 on:
   push:
@@ -41,8 +41,6 @@ jobs:
           apktool d -f "$BASE_APK" -o decoded
           python3 scripts/patch-waze-background.py decoded
           echo "BASE_APK=$BASE_APK"
-          grep -n -A8 -B2 'Cài đặt chạy nền Waze Mod' decoded/res/layout/phone_home.xml
-          grep -n -A8 'WazeBackgroundSettingsActivity' decoded/AndroidManifest.xml
 
       - name: Compile background session manager and settings
         shell: bash
@@ -95,7 +93,7 @@ jobs:
           cp work/dex/classes.dex "work/inject/$DEX_NAME"
           (cd work/inject && zip -q "$GITHUB_WORKSPACE/dist/unsigned.apk" "$DEX_NAME")
           "$BT/aapt" dump badging dist/unsigned.apk | head -n 3
-          "$BT/aapt" dump xmltree dist/unsigned.apk AndroidManifest.xml | grep -E 'WazeBackgroundSettingsActivity|com.waze|com.chisadin' | head -n 30
+          "$BT/aapt" dump xmltree dist/unsigned.apk AndroidManifest.xml | grep -E 'com.waze|com.chisadin|BACKGROUND_SESSION' | head -n 30
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           keytool -genkeypair -v \
             -keystore "$HOME/.android/ytcar-waze-background-test.keystore" \
@@ -106,18 +104,18 @@ jobs:
             --ks "$HOME/.android/ytcar-waze-background-test.keystore" \
             --ks-key-alias ytcar-waze-background \
             --ks-pass pass:android --key-pass pass:android \
-            --out dist/YoutubeCar-v17-WazeBackground.apk dist/aligned.apk
+            --out dist/YoutubeCar-v17-WazeBackground-Auto-Auto.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-WazeBackground.apk
           sha256sum dist/YoutubeCar-v17-WazeBackground.apk | tee dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           YouTubeCar v17 - Waze Mod background-session test build
 
           Ported behavior:
-          - Automatic Waze Mod background session shares the existing Waze Data API Binder connection used for alert data on phone and Android Auto.
-          - Optional mute flag applies only to the background session requested by YouTubeCar.
+          - Automatic Waze Mod always-on background session shares the existing Waze Data API Binder connection used for alert data on phone and Android Auto.
           - Existing Waze Mod Data API client and alert overlay are retained.
           - YouTubeCar does not launch the Waze UI. It accepts only a foreground-service PendingIntent returned by the same Waze Mod host and validates the creator package and UID.
-          - The background-session logic follows the lifecycle of YouTubeCar's existing Waze Data API connection; turning the setting off stops only the session requested by YouTubeCar.
+          - Waze Mod access request includes com.wazemod.api.extra.BACKGROUND_SESSION=true so the separate background-session permission is requested.
+          - There are no start/stop or mute switches. The background session is always requested when YouTubeCar connects to Waze Mod.
 
           Install note:
           This CI build is signed with a temporary test certificate because the original APK signing key is not present in this repository. Android will not install it as an update over the original signed APK. To test, uninstall the existing YouTubeCar first; doing so may erase its app data. Back up any local app settings/data before uninstalling.
