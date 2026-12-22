@@ -15,13 +15,12 @@ import android.widget.Toast;
 
 public final class WazeBackgroundSettingsActivity extends Activity {
     private android.content.SharedPreferences prefs;
-    private LinearLayout muteRow;
     private Switch autoSwitch;
     private Switch muteSwitch;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences(WazeBackgroundManager.PREFS, MODE_PRIVATE);
+        prefs = getSharedPreferences("waze_overlay", MODE_PRIVATE);
         buildScreen();
     }
 
@@ -52,7 +51,7 @@ public final class WazeBackgroundSettingsActivity extends Activity {
         root.addView(header);
 
         TextView intro = text(
-                "Quản lý phiên Waze Mod chạy nền do YouTubeCar khởi tạo. Hệ thống cảnh báo và bong bóng Waze hiện tại vẫn hoạt động độc lập.",
+                "Điều khiển phiên Waze Mod nền do YouTubeCar quản lý. Các thiết lập này không thay đổi phiên Waze được mở thủ công.",
                 14, secondary);
         intro.setPadding(0, dp(10), 0, dp(18));
         root.addView(intro);
@@ -68,31 +67,30 @@ public final class WazeBackgroundSettingsActivity extends Activity {
         autoSwitch.setTextColor(fg);
         autoSwitch.setTextSize(16);
         autoSwitch.setMinHeight(dp(58));
-        autoSwitch.setChecked(prefs.getBoolean(WazeBackgroundManager.KEY_AUTO_START, false));
+        autoSwitch.setChecked(prefs.getBoolean("phone_auto_start_waze", true));
         card.addView(autoSwitch);
         TextView autoDescription = text(
-                "Tự mở Waze Mod khi vào YouTubeCar trên điện thoại hoặc Android Auto. Chỉ tự dừng phiên do YouTubeCar mở.",
+                "Tự mở phiên Waze Mod nền khi YouTubeCar kết nối Waze trên điện thoại hoặc Android Auto. Không mở cửa sổ Waze.",
                 13, secondary);
         autoDescription.setPadding(0, 0, 0, dp(12));
         card.addView(autoDescription);
 
-        muteRow = new LinearLayout(this);
-        muteRow.setOrientation(LinearLayout.VERTICAL);
-        muteRow.setPadding(0, dp(10), 0, dp(4));
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(75, 75, 75));
+        card.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+
         muteSwitch = new Switch(this);
         muteSwitch.setText("Tắt tiếng Waze Mod khi chạy ngầm");
         muteSwitch.setTextColor(fg);
         muteSwitch.setTextSize(16);
-        muteSwitch.setMinHeight(dp(52));
-        muteSwitch.setChecked(prefs.getBoolean(WazeBackgroundManager.KEY_MUTE, false));
-        muteRow.addView(muteSwitch);
+        muteSwitch.setMinHeight(dp(58));
+        muteSwitch.setChecked(prefs.getBoolean("phone_mute_background_waze", false));
+        card.addView(muteSwitch);
         TextView muteDescription = text(
-                "Chỉ tắt tiếng phiên Waze Mod do YouTubeCar khởi tạo; không thay đổi âm thanh của phiên Waze mở thủ công.",
+                "Chỉ tắt tiếng phiên nền do YouTubeCar yêu cầu. Phiên Waze được mở thủ công không bị thay đổi.",
                 13, secondary);
-        muteDescription.setPadding(0, 0, 0, dp(8));
-        muteRow.addView(muteDescription);
-        card.addView(muteRow);
-        updateMuteVisibility();
+        muteDescription.setPadding(0, 0, 0, dp(10));
+        card.addView(muteDescription);
 
         Button access = new Button(this);
         access.setText("Cấp quyền chạy Waze Mod ngầm");
@@ -104,7 +102,7 @@ public final class WazeBackgroundSettingsActivity extends Activity {
                 try {
                     WazeBackgroundManager.requestBackgroundAccess(WazeBackgroundSettingsActivity.this);
                     Toast.makeText(WazeBackgroundSettingsActivity.this,
-                            "Hãy cấp quyền trong Waze Mod rồi quay lại YouTubeCar.",
+                            "Hãy cấp quyền chia sẻ cảnh báo/chạy nền trong Waze Mod, sau đó quay lại YouTubeCar.",
                             Toast.LENGTH_LONG).show();
                 } catch (RuntimeException error) {
                     Toast.makeText(WazeBackgroundSettingsActivity.this,
@@ -113,27 +111,12 @@ public final class WazeBackgroundSettingsActivity extends Activity {
             }
         });
 
-        autoSwitch.setOnCheckedChangeListener((button, checked) -> {
-            prefs.edit().putBoolean(WazeBackgroundManager.KEY_AUTO_START, checked).apply();
-            updateMuteVisibility();
-            if (checked) {
-                try {
-                    WazeBackgroundManager.requestBackgroundAccess(this);
-                } catch (RuntimeException error) {
-                    Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
-                }
-            }
-        });
+        autoSwitch.setOnCheckedChangeListener((button, checked) ->
+                prefs.edit().putBoolean("phone_auto_start_waze", checked).apply());
         muteSwitch.setOnCheckedChangeListener((button, checked) ->
-                prefs.edit().putBoolean(WazeBackgroundManager.KEY_MUTE, checked).apply());
+                prefs.edit().putBoolean("phone_mute_background_waze", checked).apply());
 
         setContentView(scroll);
-    }
-
-    private void updateMuteVisibility() {
-        if (muteRow != null) {
-            muteRow.setVisibility(autoSwitch.isChecked() ? View.VISIBLE : View.GONE);
-        }
     }
 
     private TextView text(String value, int size, int color) {
