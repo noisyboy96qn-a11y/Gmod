@@ -206,13 +206,14 @@ def replace_image(d,photo):
         die("Pillow missing")
     with Image.open(photo) as source:
         im=source.convert("RGB")
-        # The supplied in-app source is only 160x310. Upscale 3x and apply
-        # restrained edge sharpening so it renders better in the full-screen preview.
-        target=(im.width*3, im.height*3)
+        # The embedded source is small (about 160x310). Upscale 4x for the
+        # full-screen Donate preview, then apply controlled edge sharpening.
+        target=(im.width*4, im.height*4)
         im=im.resize(target,Image.Resampling.LANCZOS)
-        im=im.filter(ImageFilter.UnsharpMask(radius=1.15,percent=155,threshold=3))
-        im=ImageEnhance.Contrast(im).enhance(1.025)
-        im.save(out,format="JPEG",quality=95,optimize=True,progressive=True,subsampling=0)
+        im=im.filter(ImageFilter.UnsharpMask(radius=1.45,percent=205,threshold=2))
+        im=ImageEnhance.Sharpness(im).enhance(1.22)
+        im=ImageEnhance.Contrast(im).enhance(1.035)
+        im.save(out,format="JPEG",quality=96,optimize=True,progressive=True,subsampling=0)
 def remove_bytecode(d):
     n=0
     targets=("lambda$new$0","lambda$new$1","lambda$onCreate$20","lambda$onCreate$21","lambda$connectWazeMod","lambda$toggleWazeModConnection","lambda$updateWazeSettings","wazeHostLabel")
@@ -272,5 +273,5 @@ def main():
         if re.search(r"waze|com\.wazemod",s,re.I): die(f"resource still has Waze: {p.relative_to(d)}")
         if "Kangsura90@gmail.com" in s or "Lê Tiến Đạt" in s: die(f"author text remains: {p.relative_to(d)}")
     print("PATCH_OK; WAZE_BYTECODE_REMOVED:",sm,"WAZE_RESOURCE_FILES_REMOVED:",rs)
-    print("AUTHOR_LABELS_REMOVED: 2; DONATE_THUMB_UPSCALED_3X_AND_SHARPENED; PAYMENT_QR_FLOW_PRESERVED")
+    print("AUTHOR_LABELS_REMOVED: 2; DONATE_THUMB_UPSCALED_4X_AND_SHARPENED; PAYMENT_QR_FLOW_PRESERVED")
 if __name__=="__main__": main()
