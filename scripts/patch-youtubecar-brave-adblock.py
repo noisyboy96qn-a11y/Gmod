@@ -390,8 +390,10 @@ def patch_player_bridge(root: Path) -> None:
     if (navigationChanged) {
       navigationDirty = true;
       scheduleMutationReport();
-      if (window.__YTCarScheduleEnhancements && youtube())
-        window.__YTCarScheduleEnhancements();
+    }
+    if ((navigationChanged || videoChanged) &&
+        window.__YTCarScheduleEnhancements && youtube()) {
+      window.__YTCarScheduleEnhancements();
     }
   }
 
