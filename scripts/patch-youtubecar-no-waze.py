@@ -51,7 +51,7 @@ def remove_instruction_range(path, method, start_token, end_token):
     ends=[i for i in range(ms[0],me) if end_token in a[i]]
     if len(starts)!=1 or len(ends)!=1 or ends[0]<starts[0]: die(f"{method}: Waze instruction range ambiguous")
     del a[starts[0]:ends[0]+1]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_line_range_in_class(path, required_tokens, start_marker, end_marker):
     a=rd(path).splitlines()
@@ -72,7 +72,7 @@ def remove_line_range_in_class(path, required_tokens, start_marker, end_marker):
     i,j,block,start,end=matches[0]
     block=block[:start]+block[end:]
     a=a[:i]+block+a[j+1:]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_waze_bring_to_front(path):
     a=rd(path).splitlines()
@@ -82,7 +82,7 @@ def remove_waze_bring_to_front(path):
         j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
         if j is None: die(f"{path}: unterminated method")
         block=a[i:j+1]
-        if "WazeBubbleView;->bringToFront()V" in "\\n".join(block):
+        if "WazeBubbleView;->bringToFront()V" in "\n".join(block):
             starts=[k for k,line in enumerate(block) if "->wazeBubble:" in line]
             ends=[k for k,line in enumerate(block) if "WazeBubbleView;->bringToFront()V" in line]
             if len(starts)==1 and len(ends)==1 and ends[0]>=starts[0]:
@@ -92,7 +92,7 @@ def remove_waze_bring_to_front(path):
     i,j,block,start,end=matches[0]
     del block[start:end+1]
     a=a[:i]+block+a[j+1:]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_waze_cleanup(path):
     a=rd(path).splitlines()
@@ -105,7 +105,7 @@ def remove_waze_cleanup(path):
     if start is None or bubble_field is None:
         die("Waze release field references not found")
     del a[start:bubble[0]+1]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_lines(path, tokens):
     a=rd(path).splitlines()
@@ -127,7 +127,7 @@ def remove_unique_source_range(path, start_marker, end_marker):
     if len(starts)!=1 or len(ends)!=1 or ends[0]<=starts[0]:
         die(f"{path}: source range {start_marker} -> {end_marker} is not unique")
     del a[starts[0]:ends[0]]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_player_waze_init(path):
     a=rd(path).splitlines()
@@ -137,7 +137,7 @@ def remove_player_waze_init(path):
         j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
         if j is None: die(f"{path}: unterminated method")
         block=a[i:j+1]
-        joined="\\n".join(block)
+        joined="\n".join(block)
         if "WazeBubbleView;-><init>" in joined and "WazeModClient;->start()V" in joined:
             starts=[k for k,line in enumerate(block) if "->browser_container:I" in line]
             ends=[k for k,line in enumerate(block) if "->wireControls()V" in line]
@@ -148,7 +148,7 @@ def remove_player_waze_init(path):
     i,j,block,start,end=matches[0]
     del block[start:end]
     a=a[:i]+block+a[j+1:]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def remove_player_waze_bring_to_front(path):
     a=rd(path).splitlines()
@@ -167,7 +167,7 @@ def remove_player_waze_bring_to_front(path):
     # Delete from the end backwards so earlier offsets remain stable.
     for method_start,method_end,start,end in sorted(matches,key=lambda x:x[2],reverse=True):
         del a[method_start+start:method_start+end+1]
-    wr(path,"\\n".join(a)+"\\n")
+    wr(path,"\n".join(a)+"\n")
 
 def patch_player(d):
     candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")
