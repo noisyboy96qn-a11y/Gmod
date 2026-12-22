@@ -1,4 +1,4 @@
-name: Build YouTubeCar v18 - Brave Adblock
+name: Build YouTubeCar v18.1 - Brave Adblock crash fix
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/build-youtubecar-brave.yml"
       - "brave-adblock-host/**"
+      - "scripts/merge-brave-payload-dex.py"
       - "scripts/download-brave-filterlists.py"
       - "scripts/patch-youtubecar-brave-adblock.py"
       - "scripts/merge-brave-payload-dex.py"
@@ -55,7 +56,6 @@ jobs:
           unzip -q "$RUNNER_TEMP/brave-adblock.aar" -d "$RUNNER_TEMP/brave-aar"
           test -s "$RUNNER_TEMP/brave-aar/classes.jar"
           test -s "$RUNNER_TEMP/brave-aar/assets/adblock/resources.json"
-          cp "$RUNNER_TEMP/brave-aar/classes.jar" brave-adblock-host/app/libs/adblock-classes.jar
           cp "$RUNNER_TEMP/brave-aar/assets/adblock/resources.json" brave-adblock-host/app/src/main/assets/adblock/resources.json
           for abi_dir in "$RUNNER_TEMP"/brave-aar/jni/*; do
             [[ -d "$abi_dir" ]] || continue
@@ -65,15 +65,7 @@ jobs:
           done
           test -s brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so
           test -s brave-adblock-host/app/src/main/jniLibs/armeabi-v7a/libadblock_ffi.so
-          javap -classpath brave-adblock-host/app/libs/adblock-classes.jar -public \
-            org.mlm.adblock.AdblockEngine \
-            'org.mlm.adblock.AdblockEngine$Companion' \
-            org.mlm.adblock.RequestTypeMapper \
-            org.mlm.adblock.BlockDecision \
-            org.mlm.adblock.CosmeticResources \
-            | tee dist/BRAVE_JAVA_API.txt
-          grep -F "create()" dist/BRAVE_JAVA_API.txt
-          grep -F "from(android.net.Uri" dist/BRAVE_JAVA_API.txt
+          readelf -Ws brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so | grep -F 'Java_org_mlm_adblock_AdblockEngine_nativeCreate' | tee dist/BRAVE_NATIVE_EXPORTS.txt
           echo "BRAVE_AAR_CLASSES_ASSETS_AND_NATIVE_ABIS_EXTRACTED"
       - name: Download Brave default and Vietnamese filter lists
         shell: bash
@@ -93,18 +85,57 @@ jobs:
             brave-adblock-host/app/src/main/assets/adblock/filter-list.sha256
           cp assets/adblock/FILTER_SOURCES.txt \
             brave-adblock-host/app/src/main/assets/adblock/FILTER_SOURCES.txt
-      - name: Build Brave adblock-rust Android payload
+      - name: Build minimal Java JNI bridge and native Brave payload
         shell: bash
         run: |
           set -euo pipefail
-          gradle -p brave-adblock-host --no-daemon --stacktrace :app:assembleDebug
-          test -s brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk
-          mkdir -p dist/payload
-          unzip -q brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk -d dist/payload
-          test -s dist/payload/assets/adblock/resources.json
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ANDROID_JAR="$SDK/platforms/android-36/android.jar"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          D8="$BT/d8"
+          test -s "$ANDROID_JAR" && test -x "$D8"
+          mkdir -p dist/bridge-classes dist/bridge-dex dist/payload/assets/adblock dist/payload/lib
+          find brave-adblock-host/app/src/main/java -name '*.java' -print | sort > dist/JAVA_SOURCES.txt
+          javac -source 11 -target 11 -encoding UTF-8 -classpath "$ANDROID_JAR" -d dist/bridge-classes @dist/JAVA_SOURCES.txt
+          mapfile -t CLASS_FILES < <(find dist/bridge-classes -name '*.class' -print | sort)
+          test "${#CLASS_FILES[@]}" -gt 0
+          "$D8" --min-api 26 --lib "$ANDROID_JAR" --output dist/bridge-dex "${CLASS_FILES[@]}"
+          test -s dist/bridge-dex/classes.dex
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          b=Path("dist/bridge-dex/classes.dex").read_bytes()
+          ns,so=struct.unpack_from("<II",b,56);nt,to=struct.unpack_from("<II",b,64);nc,co=struct.unpack_from("<II",b,96)
+          def uleb(d,o):
+              v=s=0
+              while True:
+                  x=d[o];o+=1;v|=(x&127)<<s
+                  if not x&128:return v,o
+                  s+=7
+          ss=[]
+          for i in range(ns):
+              o=struct.unpack_from("<I",b,so+i*4)[0];_,o=uleb(b,o);e=b.index(0,o);ss.append(b[o:e].decode("utf8","replace"))
+          ts=[ss[struct.unpack_from("<I",b,to+i*4)[0]] for i in range(nt)]
+          cs=[ts[struct.unpack_from("<I",b,co+i*32)[0]] for i in range(nc)]
+          if any(x.startswith(("Lkotlin/","Lkotlinx/","Landroid/","Ldalvik/")) for x in cs):raise SystemExit("Payload contains duplicate Kotlin/framework definitions")
+          required={"Lcom/ltdat/ytcar/adblock/BraveAdblockBridge;","Lorg/mlm/adblock/AdblockEngine;","Lorg/mlm/adblock/AdblockEngine$Decision;","Lorg/mlm/adblock/AdblockEngine$Cosmetics;"}
+          if required-set(cs):raise SystemExit("Missing bridge classes: "+str(sorted(required-set(cs))))
+          print("BRIDGE_DEX_CLASSES="+str(len(cs)))
+          print("NO_KOTLIN_OR_ANDROID_FRAMEWORK_CLASSES_IN_PAYLOAD")
+          PY
+          cp dist/bridge-dex/classes.dex dist/payload/classes.dex
+          cp brave-adblock-host/app/src/main/assets/adblock/resources.json dist/payload/assets/adblock/resources.json
+          cp assets/adblock/filter-list.txt assets/adblock/filter-list.sha256 assets/adblock/FILTER_SOURCES.txt dist/payload/assets/adblock/
+          for lib in brave-adblock-host/app/src/main/jniLibs/*/libadblock_ffi.so; do
+            [[ -f "$lib" ]] || continue
+            abi="$(basename "$(dirname "$lib")")"; mkdir -p "dist/payload/lib/$abi"; cp "$lib" "dist/payload/lib/$abi/"
+            readelf -lW "$lib" | grep 'LOAD' | grep -q '0x4000' || { echo "::error::Native library is not 16KB aligned: $abi"; exit 1; }
+          done
           test -s dist/payload/lib/arm64-v8a/libadblock_ffi.so
           test -s dist/payload/lib/armeabi-v7a/libadblock_ffi.so
-          echo "BRAVE_PAYLOAD_BUILD_OK"
+          (cd dist/payload && zip -X -qr ../brave-payload.apk .)
+          test -s dist/brave-payload.apk
+          echo "BRAVE_MINIMAL_PAYLOAD_BUILD_OK"
       - name: Install Apktool and decode original YouTubeCar v17
         shell: bash
         run: |
@@ -138,14 +169,14 @@ jobs:
           apktool b decoded -o dist/apktool-unsigned.apk
           python3 scripts/merge-brave-payload-dex.py \
             dist/apktool-unsigned.apk \
-            brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk \
+            dist/brave-payload.apk \
             dist/merged-unsigned.apk
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           "$BT/aapt" dump badging dist/merged-unsigned.apk > dist/APK_BADGING.txt
           grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
-          grep -F "versionCode='18'" dist/APK_BADGING.txt
-          grep -F "versionName='0.1.2'" dist/APK_BADGING.txt
+          grep -F "versionCode='19'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.3'" dist/APK_BADGING.txt
           grep -F "sdkVersion:'26'" dist/APK_BADGING.txt
           unzip -l dist/merged-unsigned.apk | grep -F "lib/arm64-v8a/libadblock_ffi.so"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
@@ -193,18 +224,18 @@ jobs:
             --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
             --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
             --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
-            --out dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk dist/aligned.apk
+            --out dist/YoutubeCar-v18.1-Brave-Adblock-Fix.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs \
-            dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk | tee dist/SIGNING_CERTIFICATE.txt
-          sha256sum dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk > dist/SHA256SUMS.txt
+            dist/YoutubeCar-v18.1-Brave-Adblock-Fix.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v18.1-Brave-Adblock-Fix.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Version: 0.1.2 / versionCode 18
-          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through an Android JNI wrapper. The original in-player Auto Skip Ads JavaScript routine, including mute/seek and skip-button detection, remains enabled as a fallback for in-stream ads not blocked by network rules. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
+          Version: 0.1.3 / versionCode 19
+          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through a minimal Java JNI bridge. The original in-player Auto Skip Ads JavaScript routine, including mute/seek and skip-button detection, remains enabled as a fallback for in-stream ads not blocked by network rules. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
           Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
           Filter lists: Brave Default Adblock Filters plus the Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
-          Minimum Android version: 8.0 (API 26), required by the JNI wrapper. Existing Android 16 phone is supported.
+          Minimum Android version: 8.0 (API 26). Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is asynchronous and fail-open.
           Installation: signed with the existing YTCar signing key; install as an update without uninstalling the previous personal build.
           Test note: network blocking and cosmetic filtering are integrated; YouTube in-stream ad removal still requires real-device verification because YouTube changes ad delivery frequently.
           EOF
@@ -213,10 +244,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk ./YoutubeCar-v18-Brave-Adblock-Experimental.apk
+          cp dist/YoutubeCar-v18.1-Brave-Adblock-Fix.apk ./YoutubeCar-v18.1-Brave-Adblock-Fix.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add YoutubeCar-v18-Brave-Adblock-Experimental.apk
+          git add YoutubeCar-v18.1-Brave-Adblock-Fix.apk
           if ! git diff --cached --quiet; then
             git commit -m "Build YouTubeCar v18 Brave Adblock experimental APK"
             git push origin HEAD:feature/youtubecar-brave-adblock
@@ -224,15 +255,15 @@ jobs:
       - name: Upload signed APK and diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v18-Brave-Adblock-Experimental
+          name: YoutubeCar-v18.1-Brave-Adblock-Fix
           path: |
-            dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk
+            dist/YoutubeCar-v18.1-Brave-Adblock-Fix.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/SOURCE_SHA256SUMS.txt
             dist/SIGNING_CERTIFICATE.txt
             dist/APK_BADGING.txt
-            dist/BRAVE_JAVA_API.txt
+            dist/BRAVE_NATIVE_EXPORTS.txt
             assets/adblock/FILTER_SOURCES.txt
           if-no-files-found: error
           retention-days: 30

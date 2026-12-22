@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "18")
-    manifest.set(ANDROID + "versionName", "0.1.2")
+    manifest.set(ANDROID + "versionCode", "19")
+    manifest.set(ANDROID + "versionName", "0.1.3")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -163,7 +163,7 @@ def patch_browser_client(root: Path) -> None:
         fail("old ad interceptor reference remains after patch")
 
     write(path, "\n".join(lines) + "\n")
-    print("PATCH_OK: WebView requests route through Brave; cosmetic filters inject after page load")
+    print("PATCH_OK: WebView requests route through asynchronous fail-open Brave engine; cosmetics are limited to YouTube pages")
 
 
 def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
@@ -225,7 +225,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 18; minSdk 26; native Brave payload integrated")
+    print("PATCH_OK: package preserved; version 0.1.3; minSdk 26; minimal Java/JNI Brave payload integrated")
 
 
 if __name__ == "__main__":
