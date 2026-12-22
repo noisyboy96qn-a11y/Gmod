@@ -1,0 +1,119 @@
+name: Prepare YouTubeCar no-Waze customization
+
+on:
+  push:
+    branches: [feature/youtubecar-no-waze]
+    paths:
+      - ".github/workflows/build-youtubecar-no-waze.yml"
+      - "assets/donate-profile.webp"
+      - "YoutubeCar-v17 (1).apk"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact source APK and custom image
+        uses: actions/checkout@v4
+        with:
+          ref: feature/youtubecar-no-waze
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Decode source APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "YoutubeCar-v17 (1).apk"
+          test -s assets/donate-profile.webp
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BT/aapt" dump badging "YoutubeCar-v17 (1).apk" > source-badging.txt
+          "$BT/apksigner" verify --verbose --print-certs "YoutubeCar-v17 (1).apk" > source-signature.txt 2>&1 || true
+
+      - name: Inspect Waze, Donate, author and relevant UI resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, xml.etree.ElementTree as ET
+          root = Path("decoded")
+          out = []
+          out.append("=== SOURCE APK ===")
+          out.append(Path("source-badging.txt").read_text(errors="replace"))
+          out.append(Path("source-signature.txt").read_text(errors="replace"))
+          out.append("\n=== MANIFEST COMPONENTS ===")
+          manifest = root / "AndroidManifest.xml"
+          txt = manifest.read_text(errors="replace")
+          out.append(txt[:50000])
+          terms = re.compile(r"waze|donat|author|developer|creator|about|support|thank|coffee|buy.?me", re.I)
+          for folder in (root/"res", root/"assets"):
+              if not folder.exists(): continue
+              out.append(f"\n=== RESOURCE MATCHES: {folder} ===")
+              for p in sorted(folder.rglob("*")):
+                  if not p.is_file(): continue
+                  if p.suffix.lower() not in (".xml",".json",".txt",".html",".js",".smali"):
+                      if terms.search(p.name):
+                          out.append(f"FILE_NAME_MATCH {p}")
+                      continue
+                  try: data = p.read_text(errors="replace")
+                  except OSError: continue
+                  matches = [(i,line.strip()) for i,line in enumerate(data.splitlines(),1) if terms.search(line)]
+                  if matches:
+                      out.append(f"\n-- {p} ({len(matches)} matches) --")
+                      out.extend(f"{i}: {line[:500]}" for i,line in matches[:50])
+          out.append("\n=== SMALI WAZE REFERENCES ===")
+          smali_terms = re.compile(r"waze|com\.waze|waze\.app", re.I)
+          for p in sorted(root.glob("smali*/**/*.smali")):
+              try: lines=p.read_text(errors="replace").splitlines()
+              except OSError: continue
+              found=[(i,line.strip()) for i,line in enumerate(lines,1) if smali_terms.search(line)]
+              if found:
+                  out.append(f"\n-- {p} ({len(found)} hits) --")
+                  out.extend(f"{i}: {line[:500]}" for i,line in found[:100])
+          out.append("\n=== DRAWABLE RESOURCE CANDIDATES ===")
+          for p in sorted((root/"res").glob("*/*")):
+              if p.is_file() and re.search(r"donat|author|about|logo|waze|profile|support",p.name,re.I):
+                  out.append(f"{p} ({p.stat().st_size} bytes)")
+          Path("inspection-report.txt").write_text("\n".join(out), encoding="utf-8")
+          print("\n".join(out)[:60000])
+          PY
+
+      - name: Package inspection evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inspection
+          cp inspection-report.txt source-badging.txt source-signature.txt inspection/
+          cp decoded/AndroidManifest.xml inspection/
+          mkdir -p inspection/resources
+          cp -a decoded/res/layout decoded/res/values inspection/resources/ 2>/dev/null || true
+          find decoded/res -type f | grep -Ei 'donat|author|about|logo|waze|profile|support' | while read -r f; do mkdir -p "inspection/resources/$(dirname "$f" | sed 's#^decoded/res/##')"; cp "$f" "inspection/resources/$(echo "$f" | sed 's#^decoded/res/##')"; done
+          zip -qr inspection-files.zip inspection
+          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.webp > inspection-sha256.txt
+
+      - name: Upload inspection report for precise patching
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-NoWaze-Inspection
+          path: |
+            inspection-report.txt
+            inspection-files.zip
+            inspection-sha256.txt
+            source-badging.txt
+            source-signature.txt
+          if-no-files-found: error
+          retention-days: 14
