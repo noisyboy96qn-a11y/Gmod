@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Patch YouTubeCar v17 with Brave adblock-rust payload and WebView hooks."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ANDROID = "{" + ANDROID_NS + "}"
+PACKAGE = "com.ltdat.ytcar"
+BRIDGE = "Lcom/ltdat/ytcar/adblock/BraveAdblockBridge;"
+
+
+def fail(message: str) -> None:
+    raise SystemExit("PATCH_ERROR: " + message)
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def patch_manifest(root: Path) -> None:
+    path = root / "AndroidManifest.xml"
+    tree = ET.parse(path)
+    manifest = tree.getroot()
+    if manifest.attrib.get("package") != PACKAGE:
+        fail(f"unexpected package: {manifest.attrib.get('package')}")
+
+    uses_sdk = manifest.find("uses-sdk")
+    if uses_sdk is None:
+        uses_sdk = ET.Element("uses-sdk")
+        manifest.insert(0, uses_sdk)
+    uses_sdk.set(ANDROID + "minSdkVersion", "26")
+
+    # The new JNI library is extracted by Android at install time.
+    application = manifest.find("application")
+    if application is None:
+        fail("application element missing")
+    application.set(ANDROID + "extractNativeLibs", "true")
+
+    # Version bump keeps this installable as an update when signed with the
+    # existing YouTubeCar release key.
+    manifest.set(ANDROID + "versionCode", "18")
+    manifest.set(ANDROID + "versionName", "0.1.2")
+    ET.indent(tree, space="    ")
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def replace_exact(text: str, old: str, new: str, description: str) -> str:
+    count = text.count(old)
+    if count != 1:
+        fail(f"{description}: expected one exact match, found {count}")
+    return text.replace(old, new, 1)
+
+
+def patch_player_bridge(root: Path) -> None:
+    path = root / "assets/player-bridge.js"
+    script = read(path)
+
+    script = replace_exact(
+        script,
+        "    var wasAdMuted = false;\n",
+        "",
+        "legacy ad mute state",
+    )
+
+    script, count = re.subn(
+        r"    function handleYoutubeAds\(\) \{\n.*?\n    \}\n\n",
+        "",
+        script,
+        count=1,
+        flags=re.S,
+    )
+    if count != 1:
+        fail(f"legacy handleYoutubeAds function not found uniquely ({count})")
+
+    script, count = re.subn(
+        r"    if \(!wasAdMuted\) \{\n"
+        r"      var v = document\.querySelector\('video'\);\n"
+        r"      if \(v && v\.muted\) \{\n"
+        r"        try \{ v\.muted = false; \} catch \(e\) \{\}\n"
+        r"      \}\n"
+        r"    \}",
+        "    var v = document.querySelector('video');\n"
+        "    if (v && v.muted) {\n"
+        "      try { v.muted = false; } catch (e) {}\n"
+        "    }",
+        script,
+        count=1,
+    )
+    if count != 1:
+        fail(f"legacy ad-mute guard not found uniquely ({count})")
+
+    script = replace_exact(script, "      handleYoutubeAds();\n", "", "legacy ad skip timer")
+
+    ad_css = next(
+        (
+            line for line in script.splitlines()
+            if "ytm-promoted-sparkles-web-renderer" in line
+            and ".ytp-ad-overlay-container" in line
+        ),
+        None,
+    )
+    if ad_css is None:
+        fail("legacy YouTube ad-hiding CSS line not found")
+    script = replace_exact(script, ad_css + "\n", "", "legacy YouTube ad CSS")
+
+    script = replace_exact(
+        script,
+        "// --- YTCar Mod: YouTube AdBlock, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
+        "// --- YTCar Mod: Brave Adblock, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
+        "adblock enhancement header",
+    )
+
+    for obsolete in ("handleYoutubeAds", "wasAdMuted", "skipBtns", "ytp-ad-skip-button"):
+        if obsolete in script:
+            fail(f"legacy Auto Skip Ads code remains: {obsolete}")
+    if "advertisement: !!document.querySelector('.ad-showing')" not in script:
+        fail("YouTube ad-state reporting was unintentionally removed")
+    write(path, script)
+    print("PATCH_OK: legacy Auto Skip Ads, ad mute/seek and static YouTube ad CSS removed")
+
+
+def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
+    starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
+    if len(starts) != 1:
+        fail(f"method {signature}: expected one method, found {len(starts)}")
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] == ".end method"), None)
+    if end is None:
+        fail(f"method {signature}: missing .end method")
+    return start, end
+
+
+def patch_browser_client(root: Path) -> None:
+    path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali"
+    if not path.is_file():
+        fail("PlayerScreen$BrowserClient.smali not found")
+    lines = read(path).splitlines()
+
+    start, end = method_bounds(lines, "shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;")
+    block = "\n".join(lines[start:end + 1])
+    old = "invoke-static {p2}, Lcom/otonoj1301/ytcar/mod/MediaButtonHelper;->shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;"
+    new = f"invoke-static {{p1, p2}}, {BRIDGE}->intercept(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;"
+    if block.count(old) != 1:
+        fail("old hard-coded Google-domain ad interceptor call not found exactly once")
+    block = block.replace(old, new, 1)
+    lines[start:end + 1] = block.splitlines()
+
+    start, end = method_bounds(lines, "onPageFinished(Landroid/webkit/WebView;Ljava/lang/String;)V")
+    block = lines[start:end + 1]
+    labels = [i for i, line in enumerate(block) if line.strip() == ":cond_5"]
+    if len(labels) != 1:
+        fail(f"onPageFinished exit label :cond_5 expected once; found {len(labels)}")
+    if any("BraveAdblockBridge;->injectCosmetics" in line for line in block):
+        fail("cosmetic injection hook already exists")
+    block.insert(
+        labels[0],
+        f"    invoke-static {{p1, p2}}, {BRIDGE}->injectCosmetics(Landroid/webkit/WebView;Ljava/lang/String;)V",
+    )
+    lines[start:end + 1] = block
+
+    # Remove the old static host allow/deny helper after removing its only caller.
+    all_smali = list(root.glob("smali*/**/*.smali"))
+    for smali in all_smali:
+        if smali == path:
+            continue
+        if "MediaButtonHelper;->shouldInterceptAd(" in read(smali):
+            fail(f"unexpected remaining caller of old ad interceptor: {smali.relative_to(root)}")
+    helper_path = root / "smali/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali"
+    helper_lines = read(helper_path).splitlines()
+    helper_start, helper_end = method_bounds(
+        helper_lines,
+        "shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;",
+    )
+    del helper_lines[helper_start:helper_end + 1]
+    write(helper_path, "\n".join(helper_lines) + "\n")
+
+    if any("MediaButtonHelper;->shouldInterceptAd(" in read(smali) for smali in all_smali if smali.exists()):
+        fail("old ad interceptor reference remains after patch")
+
+    write(path, "\n".join(lines) + "\n")
+    print("PATCH_OK: WebView requests route through Brave; cosmetic filters inject after page load")
+
+
+def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
+    resources = payload / "assets/adblock/resources.json"
+    if not resources.is_file():
+        fail("Brave wrapper asset adblock/resources.json missing from payload APK")
+
+    filters = filter_dir / "filter-list.txt"
+    filter_hash = filter_dir / "filter-list.sha256"
+    sources = filter_dir / "FILTER_SOURCES.txt"
+    for item in (filters, filter_hash, sources):
+        if not item.is_file() or item.stat().st_size == 0:
+            fail(f"filter asset missing or empty: {item}")
+
+    asset_dir = root / "assets/adblock"
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(resources, asset_dir / "resources.json")
+    shutil.copy2(filters, asset_dir / "filter-list.txt")
+    shutil.copy2(filter_hash, asset_dir / "filter-list.sha256")
+    shutil.copy2(sources, asset_dir / "FILTER_SOURCES.txt")
+
+    lib_root = payload / "lib"
+    if not lib_root.is_dir():
+        fail("native lib directory missing from payload APK")
+    supported_abis = set()
+    for lib in lib_root.glob("*/libadblock_ffi.so"):
+        if lib.stat().st_size < 50_000:
+            fail(f"native library looks truncated: {lib}")
+        abi = lib.parent.name
+        supported_abis.add(abi)
+        target = root / "lib" / abi / lib.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(lib, target)
+
+    if "arm64-v8a" not in supported_abis:
+        fail(f"arm64-v8a Brave native library missing; found {sorted(supported_abis)}")
+    if "armeabi-v7a" not in supported_abis:
+        fail(f"armeabi-v7a Brave native library missing; found {sorted(supported_abis)}")
+
+    print("PAYLOAD_ABIS=" + ",".join(sorted(supported_abis)))
+    print(f"FILTER_BYTES={filters.stat().st_size}")
+    print(f"RUST_LIBRARY_BYTES={sum(p.stat().st_size for p in lib_root.glob('*/libadblock_ffi.so'))}")
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        fail("usage: patch-youtubecar-brave-adblock.py DECODED_DIR PAYLOAD_APK_ROOT FILTER_DIR")
+    root, payload, filter_dir = map(Path, sys.argv[1:])
+    manifest = root / "AndroidManifest.xml"
+    if not manifest.is_file():
+        fail("decoded APK missing")
+    patch_manifest(root)
+    copy_payload(root, payload, filter_dir)
+    patch_player_bridge(root)
+    patch_browser_client(root)
+
+    manifest_text = read(manifest)
+    if 'android:minSdkVersion="26"' not in manifest_text:
+        fail("minSdkVersion=26 verification failed")
+    if 'android:extractNativeLibs="true"' not in manifest_text:
+        fail("extractNativeLibs verification failed")
+    print("PATCH_OK: package preserved; version 18; minSdk 26; native Brave payload integrated")
+
+
+if __name__ == "__main__":
+    main()
