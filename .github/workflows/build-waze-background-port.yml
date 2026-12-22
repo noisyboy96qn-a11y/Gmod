@@ -3,6 +3,11 @@ name: Build YouTubeCar with Waze background session
 on:
   push:
     branches: [port/waze-background]
+    paths:
+      - 'app/src/main/java/com/otonoj1301/ytcar/waze/**'
+      - 'scripts/patch-waze-background.py'
+      - '.github/workflows/build-waze-background-port.yml'
+      - 'YoutubeCar-v17 (1).apk'
   workflow_dispatch:
 
 permissions:
