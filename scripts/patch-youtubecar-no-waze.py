@@ -120,16 +120,29 @@ def patch_main(d):
     remove_lines(p,("->updateWazeSettings()V","pendingWazeHost:","wazeAccessLauncher:","wazeSettingsPreview:"))
     remove_methods(p)
     remove_method_blocks_containing(p,("->lambda$onCreate$20(","->lambda$onCreate$21(","$r8$lambda$dri7UDGt8pR150gZUeIM0lwXMSY","$r8$lambda$xtWUwaqrK2aYJsSxdrmVnHEGt1U","$r8$lambda$VM6Tdx1lbbwQ-9sAQOKy0LdjXX8"))
+def remove_unique_source_range(path, start_marker, end_marker):
+    a=rd(path).splitlines()
+    starts=[i for i,line in enumerate(a) if line.strip()==start_marker]
+    ends=[i for i,line in enumerate(a) if line.strip()==end_marker]
+    if len(starts)!=1 or len(ends)!=1 or ends[0]<=starts[0]:
+        die(f"{path}: source range {start_marker} -> {end_marker} is not unique")
+    del a[starts[0]:ends[0]]
+    wr(path,"\\n".join(a)+"\\n")
+
 def patch_player(d):
-    candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali") if "WazeModClient;->release()V" in rd(p) and "WazeBubbleView;->release()V" in rd(p)]
+    candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")
+                if "WazeModClient;->release()V" in rd(p)
+                and "WazeBubbleView;->release()V" in rd(p)
+                and "WazeModClient;->start()V" in rd(p)]
     if len(candidates)!=1: die(f"expected one Waze-enabled PlayerScreen smali, found {len(candidates)}")
     p=candidates[0]
-    remove_waze_cleanup(p)
-    remove_line_range_in_class(p,("WazeBubbleView;-><init>(Landroid/content/Context;)V","WazeModClient;->start()V"),".line 195",".line 208")
-    remove_line_range_in_class(p,("WazeBubbleView;->bringToFront()V",),".line 865",".line 866")
-    remove_waze_bring_to_front(p)
+    remove_unique_source_range(p,".line 1215",".line 1217")
+    remove_unique_source_range(p,".line 808",".line 809")
+    remove_unique_source_range(p,".line 865",".line 866")
+    remove_unique_source_range(p,".line 195",".line 208")
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
+
 def patch_manifest(d):
     p=d/"AndroidManifest.xml"; s=rd(p)
     s,n=re.subn(r'\s*<intent>\s*<action\s+android:name="com\.wazemod\.api\.action\.[^"]+"\s*/>\s*</intent>',"",s,flags=re.S)
