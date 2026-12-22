@@ -55,19 +55,24 @@ def remove_instruction_range(path, method, start_token, end_token):
 
 def remove_waze_cleanup(path):
     a=rd(path).splitlines()
-    candidates=[]
-    for i,line in enumerate(a):
-        if "WazeModClient;->release()V" in line:
-            candidates.append(i)
-    if len(candidates)!=1: die(f"{path}: expected one WazeModClient.release, found {len(candidates)}")
-    start=candidates[0]
-    begin=next((i for i in range(start-1,-1,-1) if "->wazeClient:" in a[i]),None)
-    end=next((i for i in range(start+1,len(a)) if "WazeBubbleView;->release()V" in a[i]),None)
-    if begin is None or end is None: die("Waze cleanup bytecode range incomplete")
-    # Remove only the two field reads and release calls, leaving the following
-    # playback-preference cleanup in the same lifecycle method untouched.
-    if "->wazeBubble:" not in a[end-1]: die("Waze bubble release sequence changed unexpectedly")
-    del a[begin:end+1]
+    blocks=[]; i=0
+    while i<len(a):
+        if not a[i].startswith(".method "): i+=1; continue
+        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
+        if j is None: die(f"{path}: unterminated method")
+        block=a[i:j+1]
+        joined="\\n".join(block)
+        if "WazeModClient;->release()V" in joined and "WazeBubbleView;->release()V" in joined:
+            starts=[k for k,x in enumerate(block) if x.strip()==".line 1215"]
+            ends=[k for k,x in enumerate(block) if x.strip()==".line 1217"]
+            if len(starts)!=1 or len(ends)!=1 or ends[0]<=starts[0]:
+                die("Waze cleanup line markers are ambiguous")
+            block=block[:starts[0]]+block[ends[0]:]
+            blocks.append((i,j,block))
+        i=j+1
+    if len(blocks)!=1: die(f"{path}: expected one PlayerScreen Waze cleanup method, found {len(blocks)}")
+    i,j,block=blocks[0]
+    a=a[:i]+block+a[j+1:]
     wr(path,"\\n".join(a)+"\\n")
 
 def remove_lines(path, tokens):
