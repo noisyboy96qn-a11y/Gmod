@@ -39,7 +39,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.6.1"
-      - name: Ensure Android 37 platform is installed
+      - name: Ensure stable Android 36 platform is installed
         shell: bash
         run: |
           set -euo pipefail
@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p brave-adblock-host/app/libs brave-adblock-host/app/src/main/jniLibs brave-adblock-host/app/src/main/assets/adblock
+          mkdir -p dist brave-adblock-host/app/libs brave-adblock-host/app/src/main/jniLibs brave-adblock-host/app/src/main/assets/adblock
           AAR_URL="https://repo.maven.apache.org/maven2/io/github/mlm-games/adblock/0.1.3/adblock-0.1.3.aar"
           curl -fL --retry 3 "$AAR_URL" -o "$RUNNER_TEMP/brave-adblock.aar"
           unzip -l "$RUNNER_TEMP/brave-adblock.aar" | tee dist/BRAVE_AAR_CONTENTS.txt
