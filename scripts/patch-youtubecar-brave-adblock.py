@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "27")
-    manifest.set(ANDROID + "versionName", "0.1.11")
+    manifest.set(ANDROID + "versionCode", "28")
+    manifest.set(ANDROID + "versionName", "0.1.12")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -69,9 +69,8 @@ def patch_player_bridge(root: Path) -> None:
     path = root / "assets/player-bridge.js"
     script = read(path)
 
-    # Hybrid design: leave the original automatic Skip Ads routine untouched.
-    # It remains active only as the fallback when network/cosmetic filtering
-    # cannot prevent an in-stream ad from appearing.
+    # Brave-only experiment: disable the legacy in-player Skip Ads routine so
+    # all ad-removal results come from request and document-start filtering.
     required_fallback_tokens = (
         "var wasAdMuted = false;",
         "function handleYoutubeAds()",
@@ -86,9 +85,7 @@ def patch_player_bridge(root: Path) -> None:
     # Replace the 250 ms full-page polling loop with player and navigation events.
     old_ad_state = r'''    var wasAdMuted = false;
 '''
-    new_ad_state = r'''    var wasAdMuted = false;
-    var lastSkipClickAt = 0;
-    var lastSeekAdKey = '';
+    new_ad_state = r'''    // Brave-only build: no Skip Ads state.
 '''
     script = replace_exact(script, old_ad_state, new_ad_state, "Auto Skip Ads event state")
 
@@ -115,33 +112,8 @@ def patch_player_bridge(root: Path) -> None:
         }
       }
 '''
-    new_ad_handler = r'''      var v = player ? player.querySelector('video') : null;
-      if (isAd) {
-        var skipBtn = player.querySelector('.ytp-ad-skip-button:not([disabled]), .ytp-ad-skip-button-modern:not([disabled]), .ytp-skip-ad-button:not([disabled]), button[class*="skip"]:not([disabled])');
-        if (skipBtn && Date.now() - lastSkipClickAt > 700) {
-          lastSkipClickAt = Date.now();
-          try { skipBtn.click(); } catch (e) {}
-        }
-        if (v) {
-          if (!v.muted) {
-            v.muted = true;
-            wasAdMuted = true;
-          }
-          var adSeekKey = (v.currentSrc || '') + '|' + String(v.duration);
-          if (Number.isFinite(v.duration) && v.duration > 0.5 && v.readyState >= 2 && v.currentTime < v.duration - 0.2 && lastSeekAdKey !== adSeekKey) {
-            try { v.currentTime = v.duration - 0.1; lastSeekAdKey = adSeekKey; } catch (e) {}
-          }
-        }
-      } else {
-        lastSeekAdKey = '';
-        if (wasAdMuted && v) {
-          v.muted = false;
-          wasAdMuted = false;
-          if (v.paused && !background) {
-            try { v.play(); } catch (e) {}
-          }
-        }
-      }
+    new_ad_handler = r'''      // Intentionally disabled in the Brave-only ad-blocking experiment.
+      return;
 '''
     script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
 
@@ -255,14 +227,10 @@ def patch_player_bridge(root: Path) -> None:
       handleAutoFullscreen();
     }, 250);
 '''
-    new_events = r'''    // General page cleanup runs only after actual DOM/navigation changes.
-    // Ad handling listens to the player and video events, not a 250 ms full-page poll.
+    new_events = r'''    // Page cleanup remains event-driven; no in-player Skip Ads watcher is
+    // registered in this Brave-only experiment.
     var pagePassTimer = null;
     var lastPagePassAt = 0;
-    var watchedPlayer = null;
-    var watchedVideo = null;
-    var adPlayerObserver = null;
-    var adCheckQueued = false;
 
     function schedulePageEnhancements() {
       if (pagePassTimer) return;
@@ -270,7 +238,6 @@ def patch_player_bridge(root: Path) -> None:
       pagePassTimer = setTimeout(function () {
         pagePassTimer = null;
         lastPagePassAt = Date.now();
-        bindAdWatchers();
         hideOpenAppButtons();
         handleAutoUnmute();
         handleDisableCaptions();
@@ -279,59 +246,12 @@ def patch_player_bridge(root: Path) -> None:
       }, delay);
     }
 
-    function scheduleAdCheck() {
-      if (adCheckQueued) return;
-      adCheckQueued = true;
-      window.requestAnimationFrame(function () {
-        adCheckQueued = false;
-        bindAdWatchers();
-        handleYoutubeAds();
-      });
-    }
-
-    function bindAdWatchers() {
-      var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
-      if (player !== watchedPlayer) {
-        if (adPlayerObserver) adPlayerObserver.disconnect();
-        adPlayerObserver = null;
-        watchedPlayer = player;
-        if (player && window.MutationObserver) {
-          adPlayerObserver = new MutationObserver(function () {
-            scheduleAdCheck();
-            schedulePageEnhancements();
-          });
-          adPlayerObserver.observe(player, {
-            attributes: true,
-            attributeFilter: ['class', 'aria-hidden', 'disabled'],
-            childList: true,
-            subtree: true
-          });
-        }
-      }
-
-      var video = player ? player.querySelector('video') : null;
-      if (video !== watchedVideo) {
-        if (watchedVideo) {
-          ['play', 'playing', 'loadedmetadata', 'durationchange'].forEach(function (name) {
-            watchedVideo.removeEventListener(name, scheduleAdCheck);
-          });
-        }
-        watchedVideo = video;
-        if (watchedVideo) {
-          ['play', 'playing', 'loadedmetadata', 'durationchange'].forEach(function (name) {
-            watchedVideo.addEventListener(name, scheduleAdCheck, {passive: true});
-          });
-        }
-      }
-    }
-
     window.__YTCarScheduleEnhancements = schedulePageEnhancements;
 
     ['yt-navigate-finish', 'yt-page-data-updated', 'popstate'].forEach(function (name) {
       window.addEventListener(name, schedulePageEnhancements, true);
     });
 
-    bindAdWatchers();
     schedulePageEnhancements();
 '''
     script = replace_exact(script, old_interval, new_events, "remove 250 ms full-page enhancement polling")
@@ -403,26 +323,35 @@ def patch_player_bridge(root: Path) -> None:
     script = replace_exact(script, old_observer, new_observer, "install selective document observer")
     if "setInterval(function () {\n      hideOpenAppButtons();" in script:
         fail("legacy 250 ms full-page enhancement loop remains")
-    for token in ("scheduleAdCheck", "MutationObserver", "handleYoutubeAds"):
+    for token in ("schedulePageEnhancements", "MutationObserver"):
         if token not in script:
-            fail(f"event-driven optimization verification failed: {token}")
+            fail(f"Brave-only page scheduling verification failed: {token}")
+    for token in (
+        "ytp-ad-skip-button",
+        "ytp-ad-skip-button-modern",
+        "ytp-skip-ad-button",
+        "wasAdMuted",
+        "lastSkipClickAt",
+        "lastSeekAdKey",
+        "scheduleAdCheck",
+        "adPlayerObserver",
+    ):
+        if token in script:
+            fail(f"legacy Skip Ads code remains in Brave-only build: {token}")
 
     script = replace_exact(
         script,
         "// --- YTCar Mod: YouTube AdBlock, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
-        "// --- YTCar Mod: Brave Adblock + Legacy Skip Ads Fallback, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
+        "// --- YTCar Mod: Brave-first Ad Blocking, Hide \"Mở ứng dụng\", Auto-Fullscreen, Voice Auto-Play ---",
         "adblock enhancement header",
     )
 
-    # Verify that network-level legacy ad blocking is not confused with the
-    # JavaScript Skip Ads fallback. The old request interceptor is replaced in
-    # BrowserClient below; the in-player skip button/mute/seek fallback stays.
-    for token in ("function handleYoutubeAds()", "handleYoutubeAds();", "wasAdMuted"):
-        if token not in script:
-            fail(f"legacy Skip Ads fallback was unexpectedly removed: {token}")
-
+    # Keep the original function shell for source compatibility, but it must
+    # be a no-op with no call sites or Skip Ads selectors/state.
+    if "function handleYoutubeAds()" not in script or "handleYoutubeAds();" in script:
+        fail("Brave-only Skip Ads disable verification failed")
     write(path, script)
-    print("PATCH_OK: Brave primary engine; Skip Ads fallback retained; adaptive polling and selective DOM observers enabled")
+    print("PATCH_OK: Brave-only ad removal; Skip Ads disabled; adaptive DOM/poll optimizations retained")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
@@ -522,6 +451,51 @@ def patch_browser_client(root: Path) -> None:
     write(path, "\n".join(lines) + "\n")
     print("PATCH_OK: prewarmed Brave request filtering; Googlevideo playback fast-path retained; YouTube image/API fast-paths narrowed; cosmetics limited to YouTube pages")
 
+
+
+
+def patch_document_start(root: Path) -> None:
+    path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali"
+    if not path.is_file():
+        fail("PlayerScreen.smali not found for YouTube document-start install")
+    lines = read(path).splitlines()
+    start, end = method_bounds(lines, "configureWeb(Lcom/otonoj1301/ytcar/ui/PlayerScreen$BrowserTab;)V")
+    block = lines[start:end + 1]
+    if any("BraveAdblockBridge;->documentStartScript" in line for line in block):
+        fail("YouTube document-start script is already installed")
+
+    feature_gate = "    if-eqz v1, :cond_0"
+    if block.count(feature_gate) != 1:
+        fail(f"DOCUMENT_START_SCRIPT feature gate expected once, found {block.count(feature_gate)}")
+    index = block.index(feature_gate) + 1
+    install = [
+        "    # Register YouTube ad-response pruning before page JavaScript executes.",
+        '    const-string v1, "https://youtube.com"',
+        '    const-string v2, "https://*.youtube.com"',
+        "    invoke-static {v1, v2}, Lcom/otonoj1301/ytcar/core/VoiceCommand$ExternalSyntheticRecord0;->m(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Set;",
+        "    move-result-object v1",
+        f"    invoke-static {{v0}}, {BRIDGE}->documentStartScript(Landroid/webkit/WebView;)Ljava/lang/String;",
+        "    move-result-object v4",
+        "    if-eqz v4, :ytcar_brave_doc_start_skip",
+        "    invoke-virtual {v4}, Ljava/lang/String;->isEmpty()Z",
+        "    move-result v2",
+        "    if-nez v2, :ytcar_brave_doc_start_skip",
+        "    invoke-static {v0, v4, v1}, Landroidx/webkit/WebViewCompat;->addDocumentStartJavaScript(Landroid/webkit/WebView;Ljava/lang/String;Ljava/util/Set;)Landroidx/webkit/ScriptHandler;",
+        "    :ytcar_brave_doc_start_skip",
+    ]
+    block[index:index] = install
+    lines[start:end + 1] = block
+    write(path, "\\n".join(lines) + "\\n")
+
+    patched = read(path)
+    for token in (
+        "BraveAdblockBridge;->documentStartScript",
+        "WebViewCompat;->addDocumentStartJavaScript",
+        "https://*.youtube.com",
+    ):
+        if token not in patched:
+            fail(f"YouTube document-start installation missing: {token}")
+    print("PATCH_OK: YouTube Brave bootstrap registered at DOCUMENT_START_SCRIPT")
 
 
 def patch_phone_media_lock(root: Path) -> None:
@@ -627,7 +601,8 @@ def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
     filters = filter_dir / "filter-list.txt"
     filter_hash = filter_dir / "filter-list.sha256"
     sources = filter_dir / "FILTER_SOURCES.txt"
-    for item in (filters, filter_hash, sources):
+    document_start = filter_dir / "youtube-document-start.js"
+    for item in (filters, filter_hash, sources, document_start):
         if not item.is_file() or item.stat().st_size == 0:
             fail(f"filter asset missing or empty: {item}")
 
@@ -637,6 +612,7 @@ def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
     shutil.copy2(filters, asset_dir / "filter-list.txt")
     shutil.copy2(filter_hash, asset_dir / "filter-list.sha256")
     shutil.copy2(sources, asset_dir / "FILTER_SOURCES.txt")
+    shutil.copy2(document_start, asset_dir / "youtube-document-start.js")
 
     lib_root = payload / "lib"
     if not lib_root.is_dir():
@@ -672,6 +648,7 @@ def main() -> None:
     copy_payload(root, payload, filter_dir)
     patch_player_bridge(root)
     patch_browser_client(root)
+    patch_document_start(root)
     patch_cookie_flush(root)
     patch_phone_media_lock(root)
 
@@ -680,7 +657,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.11; phone media unlocked; inactive-tab/lifecycle pauses preserved; Brave/Skip Ads and adaptive performance optimizations retained")
+    print("PATCH_OK: package preserved; version 0.1.12; phone media unlocked; Brave-first document-start ad filtering; Skip Ads disabled; adaptive performance optimizations retained")
 
 
 if __name__ == "__main__":
