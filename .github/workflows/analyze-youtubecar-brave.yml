@@ -1,0 +1,48 @@
+name: Analyze YouTubeCar v17 for Brave Adblock
+
+on:
+  push:
+    branches: [feature/youtubecar-brave-adblock]
+    paths:
+      - ".github/workflows/analyze-youtubecar-brave.yml"
+      - "scripts/analyze-youtubecar-brave.py"
+      - "YoutubeCar-v17 (1).apk"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout experimental branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/youtubecar-brave-adblock
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Decode APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "YoutubeCar-v17 (1).apk"
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
+      - name: Locate WebView and current ad-skip implementation
+        run: |
+          python3 scripts/analyze-youtubecar-brave.py decoded dist/BRAVE_ADBLOCK_ANALYSIS.txt
+          cat dist/BRAVE_ADBLOCK_ANALYSIS.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-Brave-Adblock-Analysis
+          path: dist/BRAVE_ADBLOCK_ANALYSIS.txt
+          if-no-files-found: error
+          retention-days: 14
