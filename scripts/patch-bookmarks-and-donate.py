@@ -60,9 +60,9 @@ def patch_bookmark_store(decoded: Path) -> None:
     locals_lines = [line.strip() for line in block.splitlines() if line.strip().startswith(".locals ")]
     if locals_lines != [".locals 8"]:
         die("BookmarkStore constructor local-register baseline changed")
-    block = block.replace("    .locals 8", "    .locals 9", 1)
-    if count != 1:
+    if block.count("    .locals 8") != 1:
         die("could not reserve a stable constructor register")
+    block = block.replace("    .locals 8", "    .locals 9", 1)
     super_call = "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V"
     if block.count(super_call) != 1:
         die("BookmarkStore constructor superclass call changed")
