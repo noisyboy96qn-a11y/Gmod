@@ -41,21 +41,16 @@ def patch_donate_thumbnail(decoded: Path) -> None:
 def patch_bookmark_store(decoded: Path) -> None:
     candidates = list(decoded.glob("smali*/com/otonoj1301/ytcar/ui/BookmarkStore.smali"))
     if len(candidates) != 1:
-        die(f"expected one BookmarkStore.small, found {len(candidates)}")
+        die(f"expected one BookmarkStore.smali, found {len(candidates)}")
     path = candidates[0]
     text = read(path)
-    signature = ".method public load(Ljava/lang/String;Landroid/widget/ImageView;)V"
+    signature = ".method public constructor <init>(Landroid/content/Context;)V"
     method_start = text.find(signature)
     if method_start < 0:
-        headers = [line.strip() for line in text.splitlines() if line.startswith(".method")]
-        print("DEBUG BookmarkFaviconLoader path:", path, "chars:", len(text))
-        print("DEBUG BookmarkFaviconLoader header:", repr(text[:1800]))
-        print("DEBUG BookmarkFaviconLoader methods:", headers[:60])
-        print("DEBUG setTag lines:", [line.strip() for line in text.splitlines() if "setTag" in line][:10])
-        die("BookmarkFaviconLoader.load method not found")
+        die("BookmarkStore constructor not found")
     method_end = text.find(".end method", method_start)
     if method_end < 0:
-        die("BookmarkFaviconLoader.load end marker not found")
+        die("BookmarkStore constructor end marker not found")
     block = text[method_start:method_end + len(".end method")]
     if "youtube_music_google_initialized" in block:
         print("PATCH_SKIP: bookmark migration already present")
@@ -64,14 +59,14 @@ def patch_bookmark_store(decoded: Path) -> None:
     if block.count(marker) != 1:
         die("BookmarkStore constructor migration insertion point changed")
     migration = '''    :cond_6
-    # One-time migration: append the two requested service bookmarks without resetting user entries.
+    # One-time migration: add the two requested bookmarks without resetting saved entries.
     const-string v0, "youtube_music_google_initialized"
     const/4 v1, 0x0
     invoke-interface {p1, v0, v1}, Landroid/content/SharedPreferences;->getBoolean(Ljava/lang/String;Z)Z
     move-result v2
     if-nez v2, :cond_7
 
-    # Save Google first, then YouTube Music; save() de-duplicates by URL and places each new item at the top.
+    # save() de-duplicates by URL and prepends, so save Google first, then YouTube Music.
     const-string v2, "Google"
     const-string v4, "https://www.google.com/"
     invoke-virtual {p0, v2, v4}, Lcom/otonoj1301/ytcar/ui/BookmarkStore;->save(Ljava/lang/String;Ljava/lang/String;)Z
@@ -96,7 +91,6 @@ def patch_bookmark_store(decoded: Path) -> None:
 
 
 def patch_favicon_loader(decoded: Path) -> None:
-    # Locate the class by its actual filename across every decoded DEX tree.
     candidates = [p for p in decoded.rglob("*.smali") if p.name == "BookmarkFaviconLoader.smali"]
     if len(candidates) != 1:
         die(f"expected one BookmarkFaviconLoader.smali, found {[str(p) for p in candidates]}")
@@ -122,12 +116,12 @@ def patch_favicon_loader(decoded: Path) -> None:
     block2, count = re.subn(r"(?m)^    \.locals 2$", "    .locals 4", block, count=1)
     if count != 1:
         die(f"favicon loader local register declaration changed: {path}")
-    marker = "    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V\\n"
+    marker = "    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V\n"
     if block2.count(marker) != 1:
-        die("favicon loader tag insertion point changed")
+        die(f"favicon loader tag insertion point changed in {path}")
     code = '''    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V
 
-    # Render known service marks from packaged 1024px local assets, not small network favicons.
+    # Render these two marks from packaged 1024px local assets, not tiny web favicons.
     const-string v0, "https://music.youtube.com"
     invoke-virtual {p1, v0}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
     move-result v0
@@ -161,6 +155,7 @@ def patch_favicon_loader(decoded: Path) -> None:
     block2 = block2.replace(marker, code, 1)
     write(path, text[:method_start] + block2 + text[method_end + len(".end method"):])
     print("PATCH_OK: YouTube Music and Google use local high-resolution logos in both bookmark screens.")
+
 
 
 def create_icons(decoded: Path, assets: Path) -> None:
