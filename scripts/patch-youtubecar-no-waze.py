@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+from pathlib import Path
+import re, shutil, sys, xml.etree.ElementTree as ET
+
+def die(s): raise SystemExit("PATCH_ERROR: "+s)
+def rd(p): return p.read_text(encoding="utf-8")
+def wr(p,s): p.write_text(s,encoding="utf-8")
+def cut(path, method, start, end):
+    a=rd(path).splitlines()
+    ms=[i for i,x in enumerate(a) if x.startswith(".method ") and method in x]
+    if len(ms)!=1: die(f"{path}: method {method}: {len(ms)} matches")
+    me=next((i for i in range(ms[0]+1,len(a)) if a[i]==".end method"),None)
+    if me is None: die(f"{method}: missing end")
+    ss=[i for i in range(ms[0],me) if start in a[i]]
+    ee=[i for i in range(ms[0],me) if end in a[i]]
+    if len(ss)!=1 or len(ee)!=1 or ee[0]<=ss[0]: die(f"{method}: bad cut markers")
+    del a[ss[0]:ee[0]]
+    wr(path,"\n".join(a)+"\n")
+def remove_methods(path, headers=(), bodies=()):
+    a=rd(path).splitlines(); out=[]; i=0; n=0
+    while i<len(a):
+        if not a[i].startswith(".method "): out.append(a[i]); i+=1; continue
+        j=i+1
+        while j<len(a) and a[j]!=".end method": j+=1
+        if j==len(a): die(f"{path}: unterminated method")
+        block="\n".join(a[i:j+1])
+        if any(t in a[i] for t in headers) or any(t in block for t in bodies): n+=1
+        else: out.extend(a[i:j+1])
+        i=j+1
+    wr(path,"\n".join(out)+"\n"); return n
+def remove_lines(path, tokens):
+    a=rd(path).splitlines()
+    wr(path,"\n".join(x for x in a if not any(t in x for t in tokens))+"\n")
+def patch_main(d):
+    p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/MainActivity.smali")),None)
+    if p is None: die("MainActivity.smali missing")
+    cut(p,"<init>()V","    .line 121","    .line 134")
+    cut(p,"onCreate(Landroid/os/Bundle;)V","    .line 234","    .line 267")
+    cut(p,"onDestroy()V","->wazeSettingsPreview:","    invoke-super {p0}, Landroidx/appcompat/app/AppCompatActivity;->onDestroy()V")
+    remove_lines(p,("->updateWazeSettings()V","pendingWazeHost:","wazeAccessLauncher:","wazeSettingsPreview:"))
+    names=("connectWazeMod","requestWazeAccess","toggleWazeModConnection","updateWazeDisplaySelection","updateWazeSettings","wazeDisplayType","wazeDisplayTypeId","wazeHostLabel","lambda$new$0","lambda$new$1","lambda$onCreate$20","lambda$onCreate$21","lambda$connectWazeMod","lambda$toggleWazeModConnection","lambda$updateWazeSettings")
+    refs=("->lambda$connectWazeMod","->wazeHostLabel","->lambda$new$0","->lambda$new$1","->lambda$onCreate$20","->lambda$onCreate$21","->lambda$toggleWazeModConnection","->lambda$updateWazeSettings")
+    remove_methods(p,headers=names,bodies=refs)
+def patch_player(d):
+    p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")),None)
+    if p is None: die("PlayerScreen.smali missing")
+    cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
+    cut(p,"compact(Z)V","    .line 865","    .line 866")
+    cut(p,"showFullViewPlayback(Z)V","    .line 808","    .line 809")
+    cut(p,"destroy()V","    .line 1215","    .line 1217")
+    remove_methods(p,headers=("lambda$new$4",),bodies=("->lambda$new$4",))
+    remove_lines(p,("wazeBubble:","wazeClient:"))
+def patch_manifest(d):
+    p=d/"AndroidManifest.xml"; s=rd(p)
+    s,n=re.subn(r'\s*<intent>\s*<action\s+android:name="com\.wazemod\.api\.action\.[^"]+"\s*/>\s*</intent>',"",s,flags=re.S)
+    if n!=2: die(f"expected 2 WazeMod manifest queries, removed {n}")
+    wr(p,s)
+def patch_layout(d):
+    p=d/"res/layout/phone_home.xml"; a=rd(p).splitlines()
+    old=len(a); a=[x for x in a if 'android:text="Lê Tiến Đạt"' not in x and "Kangsura90@gmail.com" not in x]
+    if old==len(a): die("author labels not found")
+    starts=[i for i,x in enumerate(a) if "@string/waze_overlay_title" in x]
+    ends=[i for i,x in enumerate(a) if "@string/gesture_settings_title" in x]
+    if not starts or not any(i>starts[0] for i in ends): die("Waze settings block not found")
+    del a[starts[0]:next(i for i in ends if i>starts[0])]
+    wr(p,"\n".join(a)+"\n")
+def replace_image(d,photo):
+    out=d/"res/drawable-nodpi/author_donate_qr.jpg"
+    if not out.exists(): die("author_donate_qr.jpg missing")
+    try: from PIL import Image
+    except ImportError: die("Pillow missing")
+    with Image.open(photo) as im: im.convert("RGB").save(out,format="JPEG",quality=92,optimize=True,progressive=True)
+def remove_bytecode(d):
+    n=0
+    targets=("lambda$new$0","lambda$new$1","lambda$onCreate$20","lambda$onCreate$21","lambda$connectWazeMod","lambda$toggleWazeModConnection","lambda$updateWazeSettings","wazeHostLabel")
+    for root in d.glob("smali*"):
+        for folder in (root/"com/otonoj1301/ytcar/waze",root/"com/wazemod/api"):
+            if folder.exists(): shutil.rmtree(folder); n+=1
+        for p in list(root.rglob("*.smali")):
+            if p.name=="MainActivity$3.smali" or p.name in ("PlayerScreen$$ExternalSyntheticLambda7.smali","PlayerScreen$$ExternalSyntheticLambda8.smali"):
+                p.unlink(); n+=1; continue
+            s=rd(p)
+            if p.name.startswith("R$"):
+                a=s.splitlines(); b=[x for x in a if not (x.startswith(".field ") and re.search("waze",x,re.I))]
+                if len(a)!=len(b): wr(p,"\n".join(b)+"\n")
+                continue
+            if p.name.startswith("MainActivity$$ExternalSyntheticLambda") and any(t in s for t in targets):
+                p.unlink(); n+=1; continue
+            if re.search(r"Lcom/otonoj1301/ytcar/waze/|Lcom/wazemod/api/|com\.wazemod\.api",s,re.I):
+                if "ExternalSyntheticLambda" in p.name: p.unlink(); n+=1; continue
+                die(f"unresolved Waze bytecode: {p.relative_to(d)}")
+    for root in d.glob("smali*"):
+        for p in root.rglob("*.smali"):
+            if re.search(r"waze|com/wazemod|com\.wazemod",rd(p),re.I): die(f"residual Waze smali: {p.relative_to(d)}")
+    return n
+def patch_resources(d):
+    res=d/"res"
+    for p in sorted(res.glob("values*/*.xml")):
+        s=rd(p)
+        if "waze" not in s.lower(): continue
+        try: root=ET.fromstring(s)
+        except ET.ParseError as e: die(f"{p}: {e}")
+        for parent in root.iter():
+            for child in list(parent):
+                if "waze" in child.attrib.get("name","").lower(): parent.remove(child)
+        for el in root.iter():
+            if el.attrib.get("name")=="terms_third_party_body" and el.text:
+                el.text=re.sub(r"Waze,\s*","",el.text,flags=re.I)
+        ET.indent(root,space="    ")
+        ET.ElementTree(root).write(p,encoding="utf-8",xml_declaration=True)
+    n=0
+    for p in sorted(res.rglob("*"),reverse=True):
+        if p.is_file() and "waze" in p.name.lower(): p.unlink(); n+=1
+    for p in sorted(res.rglob("*"),reverse=True):
+        if p.is_dir():
+            try: p.rmdir()
+            except OSError: pass
+    return n
+def main():
+    if len(sys.argv)!=3: die("usage: patch-youtubecar-no-waze.py decoded-dir portrait")
+    d=Path(sys.argv[1]); photo=Path(sys.argv[2])
+    if not (d/"AndroidManifest.xml").is_file() or not photo.is_file(): die("APK or portrait missing")
+    patch_manifest(d); patch_layout(d); replace_image(d,photo)
+    patch_main(d); patch_player(d)
+    sm=remove_bytecode(d); rs=patch_resources(d)
+    if re.search(r"waze|com\.wazemod",rd(d/"AndroidManifest.xml"),re.I): die("manifest still has Waze")
+    for p in (d/"res").rglob("*.xml"):
+        s=rd(p)
+        if re.search(r"waze|com\.wazemod",s,re.I): die(f"resource still has Waze: {p.relative_to(d)}")
+        if "Kangsura90@gmail.com" in s or "Lê Tiến Đạt" in s: die(f"author text remains: {p.relative_to(d)}")
+    print("PATCH_OK; WAZE_BYTECODE_REMOVED:",sm,"WAZE_RESOURCE_FILES_REMOVED:",rs)
+    print("AUTHOR_LABELS_REMOVED: 2; DONATE_THUMB_REPLACED; PAYMENT_QR_FLOW_PRESERVED")
+if __name__=="__main__": main()
