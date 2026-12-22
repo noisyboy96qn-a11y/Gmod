@@ -158,23 +158,31 @@ jobs:
       - name: Prepare persistent signing key
         shell: bash
         env:
-          GMAPS_SIGNING_KEYSTORE_B64: ${{ secrets.GMAPS_SIGNING_KEYSTORE_B64 }}
-          GMAPS_SIGNING_STORE_PASSWORD: ${{ secrets.GMAPS_SIGNING_STORE_PASSWORD }}
-          GMAPS_SIGNING_KEY_ALIAS: ${{ secrets.GMAPS_SIGNING_KEY_ALIAS }}
-          GMAPS_SIGNING_KEY_PASSWORD: ${{ secrets.GMAPS_SIGNING_KEY_PASSWORD }}
+          GMAPS_SIGNING_BUNDLE_B64: ${{ secrets.GMAPS_SIGNING_BUNDLE_B64 }}
         run: |
           set -euo pipefail
-          for name in GMAPS_SIGNING_KEYSTORE_B64 GMAPS_SIGNING_STORE_PASSWORD GMAPS_SIGNING_KEY_ALIAS GMAPS_SIGNING_KEY_PASSWORD; do
+          if [[ -z "${GMAPS_SIGNING_BUNDLE_B64:-}" ]]; then
+            echo "::error title=Missing signing secret::Add the single GMAPS_SIGNING_BUNDLE_B64 repository Actions secret. See docs/GOOGLE_MAPS_UPDATE_PROCESS.md."
+            exit 1
+          fi
+          SIGNING_DIR="$HOME/.android/gmaps-signing"
+          mkdir -p "$SIGNING_DIR"
+          chmod 700 "$SIGNING_DIR"
+          umask 077
+          printf '%s' "$GMAPS_SIGNING_BUNDLE_B64" | base64 --decode | tar -xz -C "$SIGNING_DIR"
+          test -s "$SIGNING_DIR/gmaps-share.keystore"
+          test -s "$SIGNING_DIR/signing.properties"
+          # This private bundle is generated for this repository; properties contain only
+          # simple hex passwords and a fixed alias. Export them without printing values.
+          source "$SIGNING_DIR/signing.properties"
+          for name in GMAPS_SIGNING_STORE_PASSWORD GMAPS_SIGNING_KEY_ALIAS GMAPS_SIGNING_KEY_PASSWORD; do
             if [[ -z "${!name:-}" ]]; then
-              echo "::error title=Missing signing secret::Add the four GMAPS_SIGNING_* repository Actions secrets. See docs/GOOGLE_MAPS_UPDATE_PROCESS.md."
+              echo "::error title=Invalid signing bundle::Missing ${name} in signing bundle."
               exit 1
             fi
+            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
           done
-          mkdir -p "$HOME/.android"
-          umask 077
-          printf '%s' "$GMAPS_SIGNING_KEYSTORE_B64" | base64 --decode > "$HOME/.android/gmaps-share.keystore"
-          test -s "$HOME/.android/gmaps-share.keystore"
-          keytool -list -keystore "$HOME/.android/gmaps-share.keystore" \
+          keytool -list -storetype PKCS12 -keystore "$SIGNING_DIR/gmaps-share.keystore" \
             -storepass "$GMAPS_SIGNING_STORE_PASSWORD" \
             -alias "$GMAPS_SIGNING_KEY_ALIAS" >/dev/null
           echo "PERSISTENT_SIGNING_KEY_READY"
@@ -182,9 +190,6 @@ jobs:
       - name: Rebuild, dynamically merge DEX, align, sign and verify
         shell: bash
         env:
-          GMAPS_SIGNING_STORE_PASSWORD: ${{ secrets.GMAPS_SIGNING_STORE_PASSWORD }}
-          GMAPS_SIGNING_KEY_ALIAS: ${{ secrets.GMAPS_SIGNING_KEY_ALIAS }}
-          GMAPS_SIGNING_KEY_PASSWORD: ${{ secrets.GMAPS_SIGNING_KEY_PASSWORD }}
           SOURCE_RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
           SOURCE_ASSET_NAME: ${{ steps.source.outputs.asset_name }}
         run: |
@@ -258,7 +263,7 @@ jobs:
 
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           "$BT/apksigner" sign \
-            --ks "$HOME/.android/gmaps-share.keystore" \
+            --ks "$HOME/.android/gmaps-signing/gmaps-share.keystore" \
             --ks-key-alias "$GMAPS_SIGNING_KEY_ALIAS" \
             --ks-pass env:GMAPS_SIGNING_STORE_PASSWORD \
             --key-pass env:GMAPS_SIGNING_KEY_PASSWORD \
