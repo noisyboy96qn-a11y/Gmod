@@ -347,7 +347,29 @@ def patch_player_bridge(root: Path) -> None:
     if (player !== ytAdObservedPlayer) {
       if (ytAdObserver) ytAdObserver.disconnect();
       ytAdObservedPlayer = player;
-      ytAdObserver = new MutationObserver(function () {
+      function isAdRelatedNode(node) {
+        if (!node || node.nodeType !== 1) return false;
+        var selector = '.html5-video-player, video, [class*="ytp-ad"], .ytp-skip-ad-button';
+        if (node.matches && node.matches(selector)) return true;
+        return !!(node.querySelector && node.querySelector(selector));
+      }
+
+      ytAdObserver = new MutationObserver(function (records) {
+        var relevant = false;
+        for (var i = 0; i < records.length && !relevant; i++) {
+          var record = records[i];
+          var target = record.target;
+          if (record.type === 'attributes') {
+            relevant = target === player ||
+              !!(target && target.matches && target.matches('[class*="ytp-ad"], .ytp-skip-ad-button, video'));
+          } else {
+            var added = record.addedNodes || [];
+            var removed = record.removedNodes || [];
+            for (var a = 0; a < added.length && !relevant; a++) relevant = isAdRelatedNode(added[a]);
+            for (var r = 0; r < removed.length && !relevant; r++) relevant = isAdRelatedNode(removed[r]);
+          }
+        }
+        if (!relevant) return;
         bindYoutubeAdVideo(player.querySelector('video'));
         scheduleYoutubeAdSkip();
       });
