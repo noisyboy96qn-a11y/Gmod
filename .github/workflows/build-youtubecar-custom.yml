@@ -1,14 +1,12 @@
-name: Build YouTubeCar v17 - No Waze Personal
+name: Build YouTubeCar v17 - Personal
 
 on:
   push:
     branches: [feature/youtubecar-no-waze]
     paths:
       - ".github/workflows/build-youtubecar-custom.yml"
-      - "scripts/patch-youtubecar-no-waze.py"
-      - "scripts/patch-player-grid.py"
-      - "assets/donate-profile.jpg"
-      - "keys/youtubecar-key-transfer-public.pem"
+      - "scripts/patch-youtubecar-v17-personal.py"
+      - "assets/donate-avatar.jpg"
       - "YoutubeCar-v17 (1).apk"
   workflow_dispatch:
 
@@ -20,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Checkout exact source and patches
+      - name: Checkout untouched v17 source and requested assets
         uses: actions/checkout@v4
         with:
           ref: feature/youtubecar-no-waze
@@ -29,46 +27,44 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Apktool and decode the specified APK
+      - name: Decode original APK and prepare build
         shell: bash
         run: |
           set -euo pipefail
           test -s "YoutubeCar-v17 (1).apk"
-          test -s assets/donate-profile.jpg
+          test -s assets/donate-avatar.jpg
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
           apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
           mkdir -p dist
-          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.jpg > dist/SOURCE_SHA256SUMS.txt
-      - name: Patch Waze integration, author labels and Donate portrait
+          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-avatar.jpg > dist/SOURCE_SHA256SUMS.txt
+      - name: Apply only requested UI changes
         shell: bash
         run: |
           set -euo pipefail
           python3 -m pip install --quiet Pillow
-          python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.jpg
-          python3 scripts/patch-player-grid.py decoded/res/layout/player.xml
-          echo "BOOKMARK_SAVE_ACTION_PRESERVED"
-      - name: Rebuild and verify APK package
+          python3 scripts/patch-youtubecar-v17-personal.py decoded assets/donate-avatar.jpg
+          echo "ORIGINAL_WAZE_AND_APP_INTEGRATIONS_PRESERVED"
+      - name: Rebuild and verify package identity
         shell: bash
         run: |
           set -euo pipefail
           apktool b decoded -o dist/unsigned.apk
-          SDK="$ANDROID_HOME"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           "$BT/aapt" dump badging dist/unsigned.apk > dist/APK_BADGING.txt
           grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
           grep -F "versionName='0.1.1'" dist/APK_BADGING.txt
           echo "REBUILD_AND_PACKAGE_CHECK_OK"
-      - name: Reuse the existing APK signing key
-        id: signing
+      - name: Reuse existing APK signing key
         shell: bash
         env:
           YT_CAR_SIGNING_BUNDLE_B64: ${{ secrets.YT_CAR_SIGNING_BUNDLE_B64 }}
         run: |
           set -euo pipefail
-          if [[ -z "\${YT_CAR_SIGNING_BUNDLE_B64:-}" ]]; then
-            echo "::error::Missing YT_CAR_SIGNING_BUNDLE_B64. Add the existing key bundle from the previous build before running this update."
+          if [[ -z "${YT_CAR_SIGNING_BUNDLE_B64:-}" ]]; then
+            echo "::error::Missing YT_CAR_SIGNING_BUNDLE_B64 Actions secret."
             exit 1
           fi
           SIGN_DIR="$HOME/.android/youtubecar"
@@ -78,7 +74,7 @@ jobs:
           source "$SIGN_DIR/signing.properties"
           test -s "$SIGN_DIR/youtubecar-release.jks"
           for v in YT_CAR_SIGNING_STORE_PASSWORD YT_CAR_SIGNING_KEY_ALIAS YT_CAR_SIGNING_KEY_PASSWORD; do
-            if [[ -z "\${!v:-}" ]]; then echo "::error::Missing $v in signing bundle"; exit 1; fi
+            if [[ -z "${!v:-}" ]]; then echo "::error::Missing $v in signing bundle"; exit 1; fi
           done
           echo "::add-mask::$YT_CAR_SIGNING_STORE_PASSWORD"
           echo "::add-mask::$YT_CAR_SIGNING_KEY_PASSWORD"
@@ -88,15 +84,12 @@ jobs:
             echo "YT_CAR_SIGNING_KEY_PASSWORD=$YT_CAR_SIGNING_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
           keytool -list -keystore "$SIGN_DIR/youtubecar-release.jks" -storepass "$YT_CAR_SIGNING_STORE_PASSWORD" -alias "$YT_CAR_SIGNING_KEY_ALIAS" >/dev/null
-          echo "generated=false" >> "$GITHUB_OUTPUT"
           echo "SIGNING_KEY_REUSED"
-          echo "SIGNING_KEY_READY"
-
       - name: Align, sign and verify APK
         shell: bash
         run: |
           set -euo pipefail
-          SDK="$ANDROID_HOME"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           SIGN_DIR="$HOME/.android/youtubecar"
           source "$SIGN_DIR/signing.properties"
@@ -106,39 +99,38 @@ jobs:
             --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
             --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
             --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
-            --out dist/YoutubeCar-v17-NoWaze-Personal.apk dist/aligned.apk
-          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-NoWaze-Personal.apk | tee dist/SIGNING_CERTIFICATE.txt
-          sha256sum dist/YoutubeCar-v17-NoWaze-Personal.apk > dist/SHA256SUMS.txt
+            --out dist/YoutubeCar-v17-Personal.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-Personal.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v17-Personal.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
-          Source APK: YoutubeCar-v17 (1).apk
-          Package: com.ltdat.ytcar
-          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; removed the explicit Donate thumbnail OnClickListener in MediaButtonHelper; the portrait remains visible without opening the enlarged preview.
-          Preserved: YouTube playback, Android Auto player, original bookmark list and “Lưu trang này” action, saved bookmark data, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow. No bookmark migration, bookmark logos or bookmark layout changes are applied.
-          Installation: the existing signing key is reused, so install as an update without uninstalling the current app. Existing app data and bookmarks should remain intact.
-          Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
+          Source APK: YoutubeCar-v17 (1).apk (untouched original v17)
+          Changes only: hide the bookmark right-side “Chưa chọn ảnh” QR pane and expand the bookmark grid; replace the Donate thumbnail with the supplied portrait; disable its enlarge-on-tap listener; remove the author name and email labels.
+          Preserved: original Waze integration, YouTube playback, Android Auto player, bookmark saving and stored bookmark data, voice/media controls, Donate dialog and dynamic bank-transfer QR flow. No other features or manifest entries were intentionally changed.
+          Installation: signed with the existing YTCar signing key; install as an update to retain existing app data.
           EOF
           echo "APK_SIGNED_AND_VERIFIED"
-      - name: Commit finished APK to the feature branch
+      - name: Commit built APK to the feature branch
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/YoutubeCar-v17-NoWaze-Personal.apk ./YoutubeCar-v17-NoWaze-Personal.apk
+          cp dist/YoutubeCar-v17-Personal.apk ./YoutubeCar-v17-Personal.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add YoutubeCar-v17-NoWaze-Personal.apk
+          git add YoutubeCar-v17-Personal.apk
           if ! git diff --cached --quiet; then
-            git commit -m "Build YouTubeCar v17 without Waze integration"
+            git commit -m "Build YouTubeCar v17 with requested personal UI changes"
             git push origin HEAD:feature/youtubecar-no-waze
           fi
-      - name: Upload final APK
+      - name: Upload final APK and verification files
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v17-NoWaze-Personal
+          name: YoutubeCar-v17-Personal
           path: |
-            dist/YoutubeCar-v17-NoWaze-Personal.apk
+            dist/YoutubeCar-v17-Personal.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/SOURCE_SHA256SUMS.txt
             dist/SIGNING_CERTIFICATE.txt
+            dist/APK_BADGING.txt
           if-no-files-found: error
           retention-days: 30
