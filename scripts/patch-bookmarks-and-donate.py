@@ -105,7 +105,7 @@ def patch_favicon_loader(decoded: Path) -> None:
     if "bookmark_youtube_music" in block or "bookmark_google" in block: 
         print("PATCH_SKIP: custom bookmark favicon routing already present")
         return
-    block2, count = re.subn(r`("m)^    \.locals 2$", "    .locals 4", block, count=1)
+    block2, count = re.subn(r"(?m)^    \.locals 2$", "    .locals 4", block, count=1)
     if count != 1:
         die("favicon loader local register declaration changed")
     marker = "    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V\n"
