@@ -98,6 +98,14 @@ jobs:
           for v in YT_CAR_SIGNING_STORE_PASSWORD YT_CAR_SIGNING_KEY_ALIAS YT_CAR_SIGNING_KEY_PASSWORD; do
             if [[ -z "${!v:-}" ]]; then echo "::error::Missing $v in signing bundle"; exit 1; fi
           done
+          # Mask newly generated values and pass them only through the job environment.
+          echo "::add-mask::$YT_CAR_SIGNING_STORE_PASSWORD"
+          echo "::add-mask::$YT_CAR_SIGNING_KEY_PASSWORD"
+          {
+            echo "YT_CAR_SIGNING_STORE_PASSWORD=$YT_CAR_SIGNING_STORE_PASSWORD"
+            echo "YT_CAR_SIGNING_KEY_ALIAS=$YT_CAR_SIGNING_KEY_ALIAS"
+            echo "YT_CAR_SIGNING_KEY_PASSWORD=$YT_CAR_SIGNING_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
           keytool -list -keystore "$SIGN_DIR/youtubecar-release.jks" -storepass "$YT_CAR_SIGNING_STORE_PASSWORD" -alias "$YT_CAR_SIGNING_KEY_ALIAS" >/dev/null
           echo "SIGNING_KEY_READY"
       - name: Align, sign and verify APK
