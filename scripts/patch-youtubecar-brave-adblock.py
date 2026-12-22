@@ -51,6 +51,9 @@ def patch_manifest(root: Path) -> None:
     # existing YouTubeCar release key.
     manifest.set(ANDROID + "versionCode", "18")
     manifest.set(ANDROID + "versionName", "0.1.2")
+    # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
+    # android: attributes as ns0:, confusing downstream verification and tools.
+    ET.register_namespace("android", ANDROID_NS)
     ET.indent(tree, space="    ")
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
