@@ -1,4 +1,4 @@
-name: Analyze Waze background launch implementation
+name: Extract Google Maps Waze session classes
 
 on:
   push:
@@ -8,11 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  extract:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up Java
@@ -21,117 +21,56 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Download reference APK and prepare tools
+      - name: Download Google Maps clone and JADX
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p work
+          mkdir -p work/jadx work/classes
           curl -fL --retry 3 \
             'https://github.com/noisyboy96qn-a11y/Gmod/releases/download/1.0/Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk' \
             -o work/GoogleMapsClone.apk
-          test -s work/GoogleMapsClone.apk
-          test -s 'YoutubeCar-v17 (1).apk'
-          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
-          printf '%s\n' '#!/usr/bin/env bash' 'exec java -jar /usr/local/bin/apktool.jar "$@"' > /usr/local/bin/apktool
-          chmod +x /usr/local/bin/apktool
-          curl -fsSL https://api.github.com/repos/skylot/jadx/releases/latest -o work/jadx-release.json
-          JADX_URL="$(python3 - <<'PY'
+          curl -fsSL https://api.github.com/repos/skylot/jadx/releases/latest -o work/release.json
+          URL="$(python3 - <<'PY'
           import json
-          d=json.load(open('work/jadx-release.json'))
-          assets=[a['browser_download_url'] for a in d.get('assets',[]) if a.get('name','').startswith('jadx-') and a.get('name','').endswith('.zip')]
-          if not assets: raise SystemExit('No JADX zip asset found')
-          print(assets[0])
+          d=json.load(open('work/release.json'))
+          a=[x['browser_download_url'] for x in d.get('assets',[]) if x.get('name','').startswith('jadx-') and x.get('name','').endswith('.zip')]
+          if not a: raise SystemExit('No JADX distribution found')
+          print(a[0])
           PY
           )"
-          curl -fL --retry 3 "$JADX_URL" -o work/jadx.zip
-          mkdir -p work/jadx
+          curl -fL --retry 3 "$URL" -o work/jadx.zip
           unzip -q work/jadx.zip -d work/jadx
           JADX="$(find work/jadx -type f -path '*/bin/jadx' | head -n 1)"
           test -n "$JADX"
           chmod +x "$JADX"
           echo "JADX=$JADX" >> "$GITHUB_ENV"
           "$JADX" --version
-          sha256sum 'YoutubeCar-v17 (1).apk' work/GoogleMapsClone.apk | tee work/apk-sha256.txt
-          unzip -Z1 work/GoogleMapsClone.apk | grep -E 'classes[0-9]*\.dex' | tail -n 5 || true
+          sha256sum work/GoogleMapsClone.apk > work/reference-sha256.txt
 
-      - name: Decode manifests and resources without smali
+      - name: Decompile only the Waze session classes
         shell: bash
         run: |
           set -euo pipefail
-          apktool d -f -s 'YoutubeCar-v17 (1).apk' -o work/youtube-apktool >/dev/null
-          apktool d -f -s work/GoogleMapsClone.apk -o work/maps-apktool >/dev/null
-          {
-            echo '=== YOUTUBE CAR MANIFEST ==='
-            cat work/youtube-apktool/AndroidManifest.xml
-            echo
-            echo '=== GOOGLE MAPS CLONE MANIFEST ==='
-            cat work/maps-apktool/AndroidManifest.xml
-            echo
-            echo '=== APKTOOL STRING REFERENCES ==='
-            grep -RinE 'waze|com\.waze|Tự động chạy Waze|chạy ngầm|chạy nền' work/youtube-apktool/res work/maps-apktool/res 2>/dev/null | head -n 1600 || true
-          } > work/manifests-and-resources.txt
-
-      - name: Extract DEX strings and decompile YouTubeCar
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from zipfile import ZipFile
-          from pathlib import Path
-          import re, subprocess
-          for apk, label in [('YoutubeCar-v17 (1).apk','youtube'),('work/GoogleMapsClone.apk','maps')]:
-              out=Path('work')/f'{label}-dex'
-              out.mkdir(exist_ok=True)
-              with ZipFile(apk) as z:
-                  for name in z.namelist():
-                      if re.fullmatch(r'classes[0-9]*\.dex',name):
-                          (out/Path(name).name).write_bytes(z.read(name))
-          PY
-          : > work/dex-string-hits.txt
-          for DEX in work/youtube-dex/*.dex work/maps-dex/*.dex; do
-            [ -f "$DEX" ] || continue
-            echo "===== $DEX =====" >> work/dex-string-hits.txt
-            strings -a "$DEX" | grep -iE 'waze|com\.waze|background|foreground|startService|stopService|AccessibilityService|BOOT_COMPLETED|launch.*package|package.*launch' | head -n 1500 >> work/dex-string-hits.txt || true
+          for CLASS in org.ungoogled.car.CarWazeSession org.ungoogled.car.WazeModClient org.ungoogled.ui.CustomizationActivity; do
+            OUT="work/classes/${CLASS##*.}.java"
+            timeout 180 "$JADX" --single-class "$CLASS" --single-class-output "$OUT" --no-res work/GoogleMapsClone.apk > "work/classes/${CLASS##*.}.log" 2>&1 || true
           done
-          timeout 300 "$JADX" --show-bad-code --threads-count 6 -d work/youtube-jadx 'YoutubeCar-v17 (1).apk' > work/youtube-jadx.log 2>&1 || true
-          mkdir -p work/maps-waze-classes
-          for CLASS in org.ungoogled.car.CarWazeSession org.ungoogled.car.WazeModClient org.ungoogled.car.WazeModAccessActivity org.ungoogled.ui.CustomizationActivity org.ungoogled.car.WazeData; do
-            OUT="work/maps-waze-classes/${CLASS##*.}.java"
-            timeout 120 "$JADX" --single-class "$CLASS" --single-class-output "$OUT" --no-res work/GoogleMapsClone.apk > "work/maps-waze-classes/${CLASS##*.}.log" 2>&1 || true
-          done
-          mkdir -p work/youtube-waze-sources
-          python3 - <<'PY'
-          from pathlib import Path
-          import re, shutil
-          src=Path('work/youtube-jadx/sources')
-          dst=Path('work/youtube-waze-sources')
-          for f in src.rglob('*.java') if src.exists() else []:
-              s=f.read_text(encoding='utf-8',errors='ignore')
-              if re.search(r'waze|com\.waze',s,re.I):
-                  target=dst/f.relative_to(src)
-                  target.parent.mkdir(parents=True,exist_ok=True)
-                  shutil.copy2(f,target)
-          PY
-          {
-            echo '=== DEX STRINGS ==='
-            cat work/dex-string-hits.txt
-            echo
-            echo '=== YOUTUBE WAZE-SPECIFIC SOURCE FILES ==='
-            find work/youtube-waze-sources -type f -print
-          } > work/analysis-summary.txt
-          cat work/analysis-summary.txt
+          echo '=== Extracted class files ==='
+          find work/classes -type f -maxdepth 1 -printf '%f %s bytes\n'
+          for FILE in work/classes/*.java; do
+            [ -s "$FILE" ] || continue
+            echo "=== $FILE ==="
+            sed -n '1,1200p' "$FILE"
+          done > work/classes-preview.txt
+          cat work/classes-preview.txt
 
-      - name: Upload Waze analysis evidence
+      - name: Upload source evidence
         uses: actions/upload-artifact@v4
         with:
-          name: waze-background-port-analysis
+          name: google-maps-waze-session-source
           path: |
-            work/apk-sha256.txt
-            work/manifests-and-resources.txt
-            work/dex-string-hits.txt
-            work/analysis-summary.txt
-            work/youtube-waze-sources/**
-            work/maps-waze-classes/**
-            work/youtube-jadx.log
+            work/reference-sha256.txt
+            work/classes/**
+            work/classes-preview.txt
           if-no-files-found: error
           retention-days: 14
