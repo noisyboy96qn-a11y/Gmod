@@ -17,8 +17,10 @@ for cmd in [["aapt","dump","badging",str(apk)]]:
 
 for rel in [
     "assets/player-bridge.js",
+    "smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali",
     "smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali",
     "smali/com/otonoj1301/ytcar/ui/PlaybackWebView.smali",
+    "smali/com/otonoj1301/ytcar/media/PlaybackService.smali",
 ]:
     p=root/rel
     if p.exists():
