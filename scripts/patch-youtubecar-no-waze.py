@@ -197,6 +197,32 @@ def patch_layout(d):
     if not starts or not any(i>starts[0] for i in ends): die("Waze settings block not found")
     del a[starts[0]:next(i for i in ends if i>starts[0])]
     wr(p,"\n".join(a)+"\n")
+def disable_donate_zoom(d):
+    p=d/"res/layout/phone_home.xml"
+    if not p.is_file(): die("phone_home.xml not found")
+    a=rd(p).splitlines()
+    matches=[i for i,line in enumerate(a) if 'android:id="@id/author_qr_thumb"' in line]
+    if len(matches)!=1: die(f"expected one Donate portrait view, found {len(matches)}")
+    i=matches[0]
+    line=a[i]
+    if 'android:clickable="false"' not in line:
+        if 'android:clickable="true"' not in line:
+            die("Donate portrait clickable attribute changed unexpectedly")
+        line=line.replace('android:clickable="true"','android:clickable="false"',1)
+    if 'android:focusable="true"' in line:
+        line=line.replace('android:focusable="true"','android:focusable="false"',1)
+    if ' android:foreground="?selectableItemBackground"' in line:
+        line=line.replace(' android:foreground="?selectableItemBackground"','',1)
+    line=line.replace('android:contentDescription="QR"','android:contentDescription="@null" android:importantForAccessibility="no"',1)
+    a[i]=line
+    patched="\n".join(a)+"\n"
+    try: ET.fromstring(patched)
+    except ET.ParseError as e: die(f"phone_home.xml invalid after Donate touch patch: {e}")
+    if 'android:id="@id/author_qr_thumb"' not in a[i] or 'android:clickable="false"' not in a[i]:
+        die("Donate portrait touch-lock verification failed")
+    wr(p,patched)
+    print("PATCH_OK: Donate portrait remains visible but cannot be tapped to open the enlarged preview.")
+
 def replace_image(d,photo):
     out=d/"res/drawable-nodpi/author_donate_qr.jpg"
     if not out.exists(): die("author_donate_qr.jpg missing")
@@ -264,7 +290,7 @@ def main():
     if len(sys.argv)!=3: die("usage: patch-youtubecar-no-waze.py decoded-dir portrait")
     d=Path(sys.argv[1]); photo=Path(sys.argv[2])
     if not (d/"AndroidManifest.xml").is_file() or not photo.is_file(): die("APK or portrait missing")
-    patch_manifest(d); patch_layout(d); replace_image(d,photo)
+    patch_manifest(d); patch_layout(d); disable_donate_zoom(d); replace_image(d,photo)
     patch_main(d); patch_player(d)
     sm=remove_bytecode(d); rs=patch_resources(d)
     if re.search(r"waze|com\.wazemod",rd(d/"AndroidManifest.xml"),re.I): die("manifest still has Waze")

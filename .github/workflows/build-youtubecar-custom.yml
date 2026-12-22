@@ -7,9 +7,6 @@ on:
       - ".github/workflows/build-youtubecar-custom.yml"
       - "scripts/patch-youtubecar-no-waze.py"
       - "scripts/patch-player-grid.py"
-      - "scripts/patch-bookmarks-and-donate.py"
-      - "assets/bookmark_youtube_music.svg"
-      - "assets/bookmark_google.svg"
       - "assets/donate-profile.jpg"
       - "keys/youtubecar-key-transfer-public.pem"
       - "YoutubeCar-v17 (1).apk"
@@ -48,10 +45,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet Pillow CairoSVG
+          python3 -m pip install --quiet Pillow
           python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.jpg
           python3 scripts/patch-player-grid.py decoded/res/layout/player.xml
-          python3 scripts/patch-bookmarks-and-donate.py decoded assets
           echo "BOOKMARK_SAVE_ACTION_PRESERVED"
       - name: Rebuild and verify APK package
         shell: bash
@@ -116,8 +112,8 @@ jobs:
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source APK: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; Donate portrait is no longer tappable; added YouTube Music and Google bookmarks through a one-time migration; packaged crisp 1024px local logos for both bookmark screens; hid the unused bookmark “Chưa chọn ảnh” side panel and expanded the bookmark grid to full width.
-          Preserved: YouTube playback, Android Auto player, existing bookmarks and “Lưu trang này” action, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow. The one-time bookmark migration does not reset existing saved entries.
+          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; disabled tapping the Donate portrait so it no longer opens an enlarged preview.
+          Preserved: YouTube playback, Android Auto player, original bookmark list and “Lưu trang này” action, saved bookmark data, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow. No bookmark migration, bookmark logos or bookmark layout changes are applied.
           Installation: the existing signing key is reused, so install as an update without uninstalling the current app. Existing app data and bookmarks should remain intact.
           Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
           EOF
