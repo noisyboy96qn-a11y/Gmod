@@ -55,24 +55,15 @@ def remove_instruction_range(path, method, start_token, end_token):
 
 def remove_waze_cleanup(path):
     a=rd(path).splitlines()
-    blocks=[]; i=0
-    while i<len(a):
-        if not a[i].startswith(".method "): i+=1; continue
-        j=next((k for k in range(i+1,len(a)) if a[k]==".end method"),None)
-        if j is None: die(f"{path}: unterminated method")
-        block=a[i:j+1]
-        joined="\\n".join(block)
-        if "WazeModClient;->release()V" in joined and "WazeBubbleView;->release()V" in joined:
-            starts=[k for k,x in enumerate(block) if x.strip()==".line 1215"]
-            ends=[k for k,x in enumerate(block) if x.strip()==".line 1217"]
-            if len(starts)!=1 or len(ends)!=1 or ends[0]<=starts[0]:
-                die("Waze cleanup line markers are ambiguous")
-            block=block[:starts[0]]+block[ends[0]:]
-            blocks.append((i,j,block))
-        i=j+1
-    if len(blocks)!=1: die(f"{path}: expected one PlayerScreen Waze cleanup method, found {len(blocks)}")
-    i,j,block=blocks[0]
-    a=a[:i]+block+a[j+1:]
+    client=[i for i,x in enumerate(a) if "WazeModClient;->release()V" in x]
+    bubble=[i for i,x in enumerate(a) if "WazeBubbleView;->release()V" in x]
+    if len(client)!=1 or len(bubble)!=1 or bubble[0]<=client[0]:
+        die(f"{path}: expected one ordered Waze client/bubble release pair; found {len(client)}/{len(bubble)}")
+    start=next((i for i in range(client[0]-1,-1,-1) if "->wazeClient:" in a[i]),None)
+    bubble_field=next((i for i in range(bubble[0]-1,client[0],-1) if "->wazeBubble:" in a[i]),None)
+    if start is None or bubble_field is None:
+        die("Waze release field references not found")
+    del a[start:bubble[0]+1]
     wr(path,"\\n".join(a)+"\\n")
 
 def remove_lines(path, tokens):
@@ -90,10 +81,10 @@ def patch_main(d):
 def patch_player(d):
     p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")),None)
     if p is None: die("PlayerScreen.smali missing")
+    remove_waze_cleanup(p)
     cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
     cut(p,"compact(Z)V","    .line 865","    .line 866")
     remove_instruction_range(p,"showFullViewPlayback(Z)V","->wazeBubble:","WazeBubbleView;->bringToFront()V")
-    remove_waze_cleanup(p)
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
 def patch_manifest(d):
