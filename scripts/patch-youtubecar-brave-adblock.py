@@ -69,8 +69,8 @@ def patch_player_bridge(root: Path) -> None:
     path = root / "assets/player-bridge.js"
     script = read(path)
 
-    # Brave-only experiment: disable the legacy in-player Skip Ads routine so
-    # all ad-removal results come from request and document-start filtering.
+    # Hybrid ad removal: Brave handles network/filter-list blocking first;
+    # the optimized in-player Skip Ads routine remains as a playback fallback.
     required_fallback_tokens = (
         "var wasAdMuted = false;",
         "function handleYoutubeAds()",
@@ -91,22 +91,48 @@ def patch_player_bridge(root: Path) -> None:
 '''
     script = replace_exact(script, old_ad_state, new_ad_state, "Auto Skip Ads event state")
 
-    old_ad_handler = r'''      var v = document.querySelector('video');
+    old_ad_handler = r'''      var v = document.querySelector('.html5-video-player video') || document.querySelector('video');
       if (isAd) {
-        var skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+        var player = document.querySelector('.html5-video-player');
+        var skipSelector = '.ytp-ad-skip-button:not([disabled]), .ytp-ad-skip-button-modern:not([disabled]), .ytp-skip-ad-button:not([disabled])';
+        var skipBtns = player ? player.querySelectorAll(skipSelector) : document.querySelectorAll(skipSelector);
+        var now = Date.now();
+
+        // Click only YouTube's explicit ad-skip controls. Avoid generic buttons
+        // whose class happens to contain "skip" (for example, skip-intro UI).
         for (var i = 0; i < skipBtns.length; i++) {
-          try { skipBtns[i].click(); } catch (e) {}
+          var btn = skipBtns[i];
+          var visible = !!(btn && (btn.getClientRects().length || btn.offsetWidth || btn.offsetHeight));
+          if (!visible || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          var lastClick = v ? Number(v.__ytcarLastAdSkipClickAt || 0) : 0;
+          if (now - lastClick < 650) break;
+          try {
+            btn.click();
+            if (v) v.__ytcarLastAdSkipClickAt = now;
+          } catch (e) {}
+          break;
         }
+
         if (v) {
           if (!v.muted) {
             v.muted = true;
             wasAdMuted = true;
           }
-          if (Number.isFinite(v.duration) && v.duration > 0.5 && v.readyState >= 2 && v.currentTime < v.duration - 0.2) {
-            try { v.currentTime = v.duration - 0.1; } catch (e) {}
+
+          // Some skippable ad creatives expose a seekable duration before the
+          // skip button appears. Try a bounded seek; never hammer currentTime.
+          var duration = Number(v.duration);
+          var lastSeek = Number(v.__ytcarLastAdSeekAt || 0);
+          if (Number.isFinite(duration) && duration > 0.5 &&
+              v.readyState >= 2 && v.currentTime < duration - 0.25 &&
+              now - lastSeek >= 1200) {
+            v.__ytcarLastAdSeekAt = now;
+            try { v.currentTime = Math.max(0, duration - 0.15); } catch (e) {}
           }
         }
       } else if (wasAdMuted && v) {
+        // Restore audio only when this routine muted it; preserve a user's
+        // pre-existing mute choice.
         v.muted = false;
         wasAdMuted = false;
         if (v.paused && !background) {
@@ -241,6 +267,8 @@ def patch_player_bridge(root: Path) -> None:
         pagePassTimer = null;
         lastPagePassAt = Date.now();
         hideOpenAppButtons();
+        handleYoutubeAds();
+        attachYoutubeAdObserver();
         handleAutoUnmute();
         handleDisableCaptions();
         handleVoiceSearchAutoPlay();
@@ -260,7 +288,60 @@ def patch_player_bridge(root: Path) -> None:
 
     old_observer = r'''  new MutationObserver(scheduleScan).observe(document.documentElement, {childList: true, subtree: true});
 '''
-    new_observer = r'''  function mutationNodeMatches(node, selector) {
+    new_observer = r'''  var ytAdObserver = null;
+  var ytAdObservedPlayer = null;
+  var ytAdBoundVideo = null;
+  var ytAdSkipTimer = null;
+  var ytAdVideoEvents = ['loadedmetadata', 'durationchange', 'timeupdate', 'playing', 'seeked', 'ended'];
+
+  function scheduleYoutubeAdSkip() {
+    if (ytAdSkipTimer !== null) return;
+    ytAdSkipTimer = window.setTimeout(function () {
+      ytAdSkipTimer = null;
+      if (youtube()) handleYoutubeAds();
+    }, 90);
+  }
+
+  function bindYoutubeAdVideo(video) {
+    if (video === ytAdBoundVideo) return;
+    if (ytAdBoundVideo) {
+      ytAdVideoEvents.forEach(function (name) {
+        try { ytAdBoundVideo.removeEventListener(name, scheduleYoutubeAdSkip); } catch (e) {}
+      });
+    }
+    ytAdBoundVideo = video || null;
+    if (ytAdBoundVideo) {
+      ytAdVideoEvents.forEach(function (name) {
+        ytAdBoundVideo.addEventListener(name, scheduleYoutubeAdSkip, {passive: true});
+      });
+    }
+  }
+
+  function attachYoutubeAdObserver() {
+    if (!youtube()) return;
+    var player = document.querySelector('.html5-video-player');
+    if (!player) return;
+
+    if (player !== ytAdObservedPlayer) {
+      if (ytAdObserver) ytAdObserver.disconnect();
+      ytAdObservedPlayer = player;
+      ytAdObserver = new MutationObserver(function () {
+        bindYoutubeAdVideo(player.querySelector('video'));
+        scheduleYoutubeAdSkip();
+      });
+      ytAdObserver.observe(player, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden']
+      });
+    }
+
+    bindYoutubeAdVideo(player.querySelector('video'));
+    scheduleYoutubeAdSkip();
+  }
+
+  function mutationNodeMatches(node, selector) {
     if (!node) return false;
     if (node.nodeType === 3) {
       var parent = node.parentElement;
@@ -308,19 +389,20 @@ def patch_player_bridge(root: Path) -> None:
       if (videoChanged && navigationChanged) break;
     }
 
-    if (videoChanged) scheduleScan();
+    if (videoChanged) {\n      attachYoutubeAdObserver();\n      scheduleScan();\n    }
     if (navigationChanged) {
       navigationDirty = true;
       scheduleMutationReport();
     }
-    if ((navigationChanged || videoChanged) &&
-        window.__YTCarScheduleEnhancements && youtube()) {
-      window.__YTCarScheduleEnhancements();
+    if ((navigationChanged || videoChanged) && youtube()) {
+      attachYoutubeAdObserver();
+      if (window.__YTCarScheduleEnhancements) window.__YTCarScheduleEnhancements();
     }
   }
 
   new MutationObserver(handleDocumentMutations)
     .observe(document.documentElement, {childList: true, subtree: true});
+  attachYoutubeAdObserver();
 '''
     script = replace_exact(script, old_observer, new_observer, "install selective document observer")
     if "setInterval(function () {\n      hideOpenAppButtons();" in script:
@@ -332,13 +414,12 @@ def patch_player_bridge(root: Path) -> None:
         "ytp-ad-skip-button",
         "ytp-ad-skip-button-modern",
         "ytp-skip-ad-button",
-        "lastSkipClickAt",
-        "lastSeekAdKey",
-        "scheduleAdCheck",
-        "adPlayerObserver",
+        "attachYoutubeAdObserver",
+        "scheduleYoutubeAdSkip",
+        "handleYoutubeAds();",
     ):
-        if token in script:
-            fail(f"legacy Skip Ads code remains in Brave-only build: {token}")
+        if token not in script:
+            fail(f"optimized Skip Ads fallback missing: {token}")
 
     script = replace_exact(
         script,
@@ -347,12 +428,12 @@ def patch_player_bridge(root: Path) -> None:
         "adblock enhancement header",
     )
 
-    # Keep the original function shell for source compatibility, but it must
-    # be a no-op with no call sites or Skip Ads selectors/state.
-    if "function handleYoutubeAds()" not in script or "handleYoutubeAds();" in script:
-        fail("Brave-only Skip Ads disable verification failed")
+    if "function handleYoutubeAds()" not in script or "handleYoutubeAds();" not in script:
+        fail("Hybrid Skip Ads fallback verification failed")
+    if "button[class*=\\"skip\\"]" in script:
+        fail("unsafe generic Skip button selector remains")
     write(path, script)
-    print("PATCH_OK: Brave-only ad removal; Skip Ads disabled; adaptive DOM/poll optimizations retained")
+    print("PATCH_OK: Brave adblock primary + optimized event-driven Skip Ads fallback; adaptive DOM/poll optimizations retained")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
@@ -662,7 +743,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.12; phone media unlocked; Brave-first document-start ad filtering; Skip Ads disabled; adaptive performance optimizations retained")
+    print("PATCH_OK: package preserved; version 0.1.14; phone media unlocked; Brave adblock primary + optimized Skip Ads fallback; adaptive performance optimizations retained")
 
 
 if __name__ == "__main__":
