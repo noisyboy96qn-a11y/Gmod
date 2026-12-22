@@ -1,10 +1,8 @@
 package com.otonoj1301.ytcar.waze;
 
 import android.app.PendingIntent;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -17,34 +15,29 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
 
-import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
-
 /**
- * Owns only the optional background Waze session. The existing WazeModClient
- * remains responsible for reading alert data and rendering the overlay.
+ * Background-session controller attached to YouTubeCar's existing Waze Mod
+ * Data API Binder. It deliberately does not create a second service binding.
  */
-final class WazeBackgroundManager implements ServiceConnection,
-        SharedPreferences.OnSharedPreferenceChangeListener {
-    static final String PREFS = "waze_overlay";
-    static final String KEY_AUTO_START = "background_auto_start";
-    static final String KEY_MUTE = "background_mute";
-    private static final String KEY_HOST = "host_package";
-    private static final String ACTION_BIND = "com.wazemod.api.action.BIND";
-    private static final String ACTION_REQUEST_ACCESS = "com.wazemod.api.action.REQUEST_ACCESS";
-    private static final String EXTRA_BACKGROUND_SESSION = "com.wazemod.api.extra.BACKGROUND_SESSION";
-    private static final String DESCRIPTOR = "com.wazemod.api.IWazeModData";
+public final class WazeBackgroundManager implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static final String TAG = "YTCar-WazeBackground";
+    private static final String PREFS = "waze_overlay";
+    private static final String KEY_AUTO_START = "phone_auto_start_waze";
+    private static final String KEY_MUTE = "phone_mute_background_waze";
+    private static final String EXTRA_BACKGROUND_SESSION = "com.wazemod.api.extra.BACKGROUND_SESSION";
+    private static final String ACTION_REQUEST_ACCESS = "com.wazemod.api.action.REQUEST_ACCESS";
+    private static final String DESCRIPTOR = "com.wazemod.api.IWazeModData";
     private static final int TRANSACTION_SYNC_BACKGROUND_SESSION = 6;
-    private static final int SESSION_PROTOCOL_VERSION = 2;
+    private static final int PROTOCOL_VERSION = 2;
     private static final long HEARTBEAT_MS = 10000L;
     private static final long START_POLL_MS = 2000L;
     private static final long START_TIMEOUT_MS = 30000L;
-    private static final Set<String> WAZE_PACKAGES = new HashSet<>(Arrays.asList(
-            "com.waze", "com.chisadin.wazemod", "com.chisadin.linhtinh"));
+
+    private static final String[] SUPPORTED_HOSTS = {
+            "com.waze", "com.chisadin.wazemod", "com.chisadin.linhtinh"
+    };
     private static PendingIntent lastStart;
+    private static WazeBackgroundManager active;
 
     private final Context app;
     private final SharedPreferences preferences;
@@ -54,18 +47,16 @@ final class WazeBackgroundManager implements ServiceConnection,
         @Override public void run() { syncBackgroundSession(); }
     };
 
-    private boolean closed;
-    private boolean bound;
+    private IBinder binder;
+    private String host;
     private boolean sentStartRequest;
     private boolean startupUnsupported;
-    private boolean apiReady;
-    private String host;
-    private IBinder rawBinder;
+    private boolean closed;
     private int failures;
     private long startedAt = -1L;
     private long nextAttemptAt;
 
-    WazeBackgroundManager(Context context) {
+    private WazeBackgroundManager(Context context) {
         app = context.getApplicationContext();
         preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         thread = new HandlerThread("YTCar-WazeBackground");
@@ -74,105 +65,46 @@ final class WazeBackgroundManager implements ServiceConnection,
         preferences.registerOnSharedPreferenceChangeListener(this);
     }
 
-    void start() {
-        refresh();
-    }
-
-    void refresh() {
-        worker.post(new Runnable() {
-            @Override public void run() {
-                if (closed || !isAutoStartEnabled()) return;
-                if (bound && rawBinder != null) syncBackgroundSession();
-                else bindSelectedHost();
-            }
-        });
-    }
-
-    void close() {
-        preferences.unregisterOnSharedPreferenceChangeListener(this);
-        worker.post(new Runnable() {
-            @Override public void run() {
-                closed = true;
-                // Do not send transaction 6(false,false) here. The Waze Mod
-                // ends only its own session when this binder client unbinds.
-                unbindOnly();
-                worker.removeCallbacks(heartbeat);
-                thread.quitSafely();
-            }
-        });
-    }
-
-    @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
-        if (KEY_AUTO_START.equals(key) || KEY_MUTE.equals(key) || KEY_HOST.equals(key)) {
-            worker.post(new Runnable() {
-                @Override public void run() {
-                    if (closed) return;
-                    if (KEY_HOST.equals(key)) {
-                        if (sentStartRequest && apiReady) {
-                            try { transactBackgroundSession(false, false); }
-                            catch (RuntimeException ignored) { }
-                        }
-                        unbindOnly();
-                        if (isAutoStartEnabled()) bindSelectedHost();
-                    } else if (!isAutoStartEnabled()) {
-                        stopOwnedSession();
-                    } else {
-                        if (!bound) bindSelectedHost();
-                        else syncBackgroundSession();
-                    }
-                }
-            });
-        }
-    }
-
-    private boolean isAutoStartEnabled() {
-        return preferences.getBoolean(KEY_AUTO_START, false);
-    }
-
-    private boolean isMuteEnabled() {
-        return preferences.getBoolean(KEY_MUTE, false);
-    }
-
-    private void bindSelectedHost() {
-        if (closed || bound || !isAutoStartEnabled()) return;
-        String selected = resolveHost(app);
-        if (selected == null || !WAZE_PACKAGES.contains(selected)) {
-            Log.i(TAG, "No supported Waze Mod Data API host selected");
+    /** Called by the existing WazeModClient after it has registered its listener. */
+    public static synchronized void onApiConnected(Context context, String host, IBinder binder) {
+        if (!isSupportedHost(host) || binder == null) {
+            onApiDisconnected();
             return;
         }
-        host = selected;
-        resetState();
-        Intent intent = new Intent(ACTION_BIND).setPackage(host);
-        try {
-            bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE);
-            Log.i(TAG, "bind " + host + ": " + bound);
-        } catch (RuntimeException error) {
-            bound = false;
-            Log.w(TAG, "Cannot bind background Waze session", error);
-        }
+        if (active == null || active.closed) active = new WazeBackgroundManager(context);
+        final WazeBackgroundManager manager = active;
+        manager.worker.post(new Runnable() {
+            @Override public void run() {
+                manager.binder = binder;
+                manager.host = host;
+                manager.closed = false;
+                manager.startupUnsupported = false;
+                manager.syncBackgroundSession();
+            }
+        });
     }
 
-    private static String resolveHost(Context context) {
-        // Reuse the exact host selection logic already used by YouTubeCar's
-        // WazeModClient, including its auto-detection and selected package.
-        try {
-            Class<?> type = Class.forName("com.otonoj1301.ytcar.waze.WazeOverlayPreferences");
-            Method method = type.getDeclaredMethod("host", Context.class);
-            method.setAccessible(true);
-            Object value = method.invoke(null, context);
-            if (value instanceof String) return (String) value;
-        } catch (Throwable error) {
-            Log.w(TAG, "Could not read selected Waze Mod host through app preferences", error);
-        }
-        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String value = prefs.getString(KEY_HOST, "");
-        return value == null || value.trim().isEmpty() ? null : value;
+    /** Called when YouTubeCar releases or loses its existing Waze Mod Data API binding. */
+    public static synchronized void onApiDisconnected() {
+        if (active == null) return;
+        WazeBackgroundManager old = active;
+        active = null;
+        old.worker.post(new Runnable() {
+            @Override public void run() {
+                old.closed = true;
+                old.binder = null;
+                old.worker.removeCallbacks(old.heartbeat);
+                old.preferences.unregisterOnSharedPreferenceChangeListener(old);
+                old.thread.quitSafely();
+            }
+        });
     }
 
-    static void requestBackgroundAccess(Context context) {
-        String host = resolveHost(context);
-        if (host == null || !WAZE_PACKAGES.contains(host)) {
-            throw new IllegalStateException("Không tìm thấy nguồn Waze Mod tương thích.");
+    public static void requestBackgroundAccess(Context context) {
+        String host = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("host_package", null);
+        if (!isSupportedHost(host)) {
+            throw new IllegalStateException("Chưa chọn nguồn Waze Mod có hỗ trợ Data API.");
         }
         Intent request = new Intent(ACTION_REQUEST_ACCESS)
                 .setPackage(host)
@@ -180,123 +112,77 @@ final class WazeBackgroundManager implements ServiceConnection,
         try {
             context.startActivity(request);
         } catch (RuntimeException error) {
-            throw new IllegalStateException("Không mở được yêu cầu cấp quyền của Waze Mod.", error);
+            throw new IllegalStateException("Không mở được yêu cầu cấp quyền chạy nền của Waze Mod.", error);
         }
     }
 
-    @Override public void onServiceConnected(final ComponentName name, final IBinder binder) {
+    private static boolean isSupportedHost(String host) {
+        if (host == null) return false;
+        for (String supported : SUPPORTED_HOSTS) {
+            if (supported.equals(host)) return true;
+        }
+        return false;
+    }
+
+    @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        if (!KEY_AUTO_START.equals(key) && !KEY_MUTE.equals(key) && !"host_package".equals(key)) return;
         worker.post(new Runnable() {
             @Override public void run() {
-                if (closed || host == null || !host.equals(name.getPackageName())) return;
-                rawBinder = binder;
-                try {
-                    Object api = getApiInterface(binder);
-                    int apiVersion = ((Integer) invokeApi(api, "getApiVersion")).intValue();
-                    if (apiVersion < 1) {
-                        startupUnsupported = true;
-                        Log.w(TAG, "Waze Mod Data API version is too old");
+                if (closed) return;
+                if ("host_package".equals(key)) {
+                    if (!host.equals(preferences.getString("host_package", null))) {
+                        stopOwnedSession();
+                        binder = null;
                         return;
                     }
-                    Bundle snapshot = (Bundle) invokeApi(api, "getSnapshot");
-                    apiReady = snapshot != null && snapshot.containsKey("background_allowed");
-                    if (!apiReady) {
-                        startupUnsupported = true;
-                        Log.i(TAG, "This Waze Mod version does not expose background sessions");
-                        return;
-                    }
-                    startupUnsupported = false;
-                    syncBackgroundSession();
-                } catch (SecurityException error) {
-                    Log.w(TAG, "Waze Mod access was denied", error);
-                    unbindOnly();
-                } catch (Throwable error) {
-                    Log.w(TAG, "Could not initialize Waze Mod background API", error);
-                    startupUnsupported = true;
                 }
+                syncBackgroundSession();
             }
         });
     }
 
-    private static Object getApiInterface(IBinder binder) throws Exception {
-        Class<?> stub = Class.forName("com.wazemod.api.IWazeModData$Stub");
-        Method asInterface = stub.getMethod("asInterface", IBinder.class);
-        return asInterface.invoke(null, binder);
+    private boolean autoStartEnabled() {
+        // Match the Google Maps clone's default: automatic background startup is enabled.
+        return preferences.getBoolean(KEY_AUTO_START, true);
     }
 
-    private static Object invokeApi(Object api, String methodName) throws Exception {
-        Class<?> apiType = Class.forName("com.wazemod.api.IWazeModData");
-        return apiType.getMethod(methodName).invoke(api);
-    }
-
-    @Override public void onServiceDisconnected(ComponentName name) {
-        worker.post(new Runnable() {
-            @Override public void run() {
-                rawBinder = null;
-                apiReady = false;
-                if (!closed && isAutoStartEnabled()) {
-                    worker.removeCallbacks(heartbeat);
-                    worker.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            unbindOnly();
-                            bindSelectedHost();
-                        }
-                    }, 2500L);
-                }
-            }
-        });
-    }
-
-    @Override public void onBindingDied(ComponentName name) {
-        worker.post(new Runnable() {
-            @Override public void run() {
-                unbindOnly();
-                if (!closed && isAutoStartEnabled()) worker.postDelayed(new Runnable() {
-                    @Override public void run() { bindSelectedHost(); }
-                }, 2500L);
-            }
-        });
-    }
-
-    @Override public void onNullBinding(ComponentName name) {
-        worker.post(new Runnable() {
-            @Override public void run() {
-                unbindOnly();
-                startupUnsupported = true;
-            }
-        });
+    private boolean muteEnabled() {
+        return preferences.getBoolean(KEY_MUTE, false);
     }
 
     private void syncBackgroundSession() {
         worker.removeCallbacks(heartbeat);
-        if (closed || !isAutoStartEnabled() || !bound || rawBinder == null ||
-                host == null || !WAZE_PACKAGES.contains(host) || startupUnsupported || !apiReady) {
-            return;
-        }
-        if (sentStartRequest && !isAutoStartEnabled()) {
+        IBinder current = binder;
+        if (closed || current == null || !isSupportedHost(host) || startupUnsupported) return;
+
+        if (!autoStartEnabled()) {
             stopOwnedSession();
             return;
         }
-        sentStartRequest = true;
+
         try {
-            Bundle response = transactBackgroundSession(isMuteEnabled(), true);
+            Bundle response = transactBackgroundSession(muteEnabled(), true);
             if (response == null) {
                 startupUnsupported = true;
-                Log.w(TAG, "Waze Mod does not support the background session protocol");
+                Log.w(TAG, "Background-session transaction is not supported by this Waze Mod build");
                 return;
             }
             response.setClassLoader(PendingIntent.class.getClassLoader());
-            if (response.getInt("version", 0) != SESSION_PROTOCOL_VERSION) {
+            if (response.getInt("version", 0) != PROTOCOL_VERSION) {
                 startupUnsupported = true;
-                Log.w(TAG, "Incompatible Waze Mod background session protocol");
+                Log.w(TAG, "Waze Mod background-session protocol version is incompatible");
                 return;
             }
+
             String state = response.getString("state", "unsupported");
+            Log.i(TAG, "Waze background session state: " + state);
+
             if ("consent_required".equals(state)) {
                 sentStartRequest = false;
-                Log.i(TAG, "Waze Mod background session consent is required");
                 return;
             }
             if ("running".equals(state)) {
+                sentStartRequest = true;
                 failures = 0;
                 nextAttemptAt = 0L;
                 startedAt = -1L;
@@ -304,8 +190,10 @@ final class WazeBackgroundManager implements ServiceConnection,
                 return;
             }
             if ("starting".equals(state)) {
-                if (startedAt >= 0L && SystemClock.elapsedRealtime() - startedAt >= START_TIMEOUT_MS) {
-                    Log.w(TAG, "Waze Mod background startup timed out");
+                sentStartRequest = true;
+                if (startedAt >= 0L &&
+                        SystemClock.elapsedRealtime() - startedAt >= START_TIMEOUT_MS) {
+                    Log.w(TAG, "Waze background startup timed out");
                 }
                 worker.postDelayed(heartbeat, HEARTBEAT_MS);
                 return;
@@ -313,49 +201,50 @@ final class WazeBackgroundManager implements ServiceConnection,
             if ("stopped".equals(state) || "error".equals(state) || "start_blocked".equals(state)) {
                 long now = SystemClock.elapsedRealtime();
                 if (now >= nextAttemptAt && response.containsKey("start")) {
+                    response.setClassLoader(PendingIntent.class.getClassLoader());
                     PendingIntent start = response.getParcelable("start");
                     if (isTrustedStartIntent(start)) {
                         recordAttempt(now);
                         try {
                             sendStartOnce(start);
+                            sentStartRequest = true;
                             worker.postDelayed(heartbeat, START_POLL_MS);
                             return;
                         } catch (PendingIntent.CanceledException | RuntimeException error) {
-                            Log.w(TAG, "Waze Mod refused the background start PendingIntent", error);
+                            Log.w(TAG, "Waze Mod rejected its background-start PendingIntent", error);
                         }
                     } else {
-                        Log.w(TAG, "Rejected untrusted Waze Mod startup PendingIntent");
+                        Log.w(TAG, "Rejected background-start PendingIntent from an unexpected package or UID");
                     }
                 }
             }
             worker.postDelayed(heartbeat, HEARTBEAT_MS);
         } catch (SecurityException error) {
-            Log.w(TAG, "Background session permission is missing", error);
-            unbindOnly();
+            Log.w(TAG, "Waze Mod denied the background-session transaction", error);
         } catch (RuntimeException error) {
-            Log.w(TAG, "Background session sync failed", error);
+            Log.w(TAG, "Could not sync Waze background session", error);
             worker.postDelayed(heartbeat, HEARTBEAT_MS);
         }
     }
 
     private Bundle transactBackgroundSession(boolean mute, boolean start) {
-        IBinder binder = rawBinder;
-        if (binder == null) return null;
+        IBinder current = binder;
+        if (current == null) return null;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);
-            data.writeInt(SESSION_PROTOCOL_VERSION);
+            data.writeInt(PROTOCOL_VERSION);
             data.writeInt(mute ? 1 : 0);
             data.writeInt(start ? 1 : 0);
-            if (!binder.transact(TRANSACTION_SYNC_BACKGROUND_SESSION, data, reply, 0)) return null;
+            if (!current.transact(TRANSACTION_SYNC_BACKGROUND_SESSION, data, reply, 0)) return null;
             reply.readException();
             if (reply.readInt() == 0) return null;
             Bundle result = reply.readBundle(PendingIntent.class.getClassLoader());
             if (result != null) result.setClassLoader(PendingIntent.class.getClassLoader());
             return result;
         } catch (RemoteException error) {
-            Log.w(TAG, "Remote Waze Mod background session transaction failed", error);
+            Log.w(TAG, "Waze Mod background-session Binder call failed", error);
             return null;
         } finally {
             data.recycle();
@@ -392,35 +281,16 @@ final class WazeBackgroundManager implements ServiceConnection,
 
     private void stopOwnedSession() {
         worker.removeCallbacks(heartbeat);
-        if (sentStartRequest && rawBinder != null) {
-            try { transactBackgroundSession(false, false); }
-            catch (RuntimeException error) { Log.w(TAG, "Could not stop owned Waze session", error); }
+        if (sentStartRequest && binder != null) {
+            try {
+                transactBackgroundSession(false, false);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not stop the Waze session started by YouTubeCar", error);
+            }
         }
         sentStartRequest = false;
         failures = 0;
         nextAttemptAt = 0L;
         startedAt = -1L;
-    }
-
-    private void resetState() {
-        sentStartRequest = false;
-        startupUnsupported = false;
-        apiReady = false;
-        failures = 0;
-        nextAttemptAt = 0L;
-        startedAt = -1L;
-        rawBinder = null;
-    }
-
-    private void unbindOnly() {
-        worker.removeCallbacks(heartbeat);
-        rawBinder = null;
-        apiReady = false;
-        if (bound) {
-            bound = false;
-            try { app.unbindService(this); }
-            catch (RuntimeException ignored) { }
-        }
-        resetState();
     }
 }
