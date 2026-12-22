@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "26")
-    manifest.set(ANDROID + "versionName", "0.1.10")
+    manifest.set(ANDROID + "versionCode", "27")
+    manifest.set(ANDROID + "versionName", "0.1.11")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -523,6 +523,55 @@ def patch_browser_client(root: Path) -> None:
     print("PATCH_OK: prewarmed Brave request filtering; Googlevideo playback fast-path retained; YouTube image/API fast-paths narrowed; cosmetics limited to YouTube pages")
 
 
+
+def patch_phone_media_lock(root: Path) -> None:
+    """
+    Remove only the source APK's phone-mode branch that marks the current
+    page as background after every media-state message. That branch pauses
+    all HTML media and rejects play commands on non-car hosts.
+    Tab-switch, inactive-screen, and destroy-time pauses remain untouched.
+    """
+    path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali"
+    if not path.is_file():
+        fail("PlayerScreen.smali not found for phone media unlock")
+    source = read(path)
+
+    blocked = r'''    if-nez v8, :cond_5
+
+    const-string v7, "window.YTCarPlayer && window.YTCarPlayer.setBackground(true)"
+
+    invoke-direct {v0, v1, v7}, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->tabJavascript(Lcom/otonoj1301/ytcar/ui/PlayerScreen$BrowserTab;Ljava/lang/String;)V
+
+    .line 709
+    :cond_5'''
+    count = source.count(blocked)
+    if count != 1:
+        fail(f"phone-only media lock block: expected one exact match, found {count}")
+
+    # Keep :cond_5 as the destination of the preceding same-origin check;
+    # remove only the host.isCar()==false media-pause branch.
+    source = source.replace(
+        blocked,
+        r'''    .line 709
+    :cond_5''',
+        1,
+    )
+    if blocked in source:
+        fail("phone-only media lock block remains after patch")
+
+    # Ensure the independent tab-switch and lifecycle pause paths still exist.
+    for required in (
+        "window.YTCarPlayer && window.YTCarPlayer.setBackground(true)",
+        "method public deactivate()V",
+        "method public destroy()V",
+    ):
+        if required not in source:
+            fail(f"required background/lifecycle protection missing: {required}")
+
+    write(path, source)
+    print("PATCH_OK: phone-mode forced background pause removed; inactive-tab and lifecycle pauses preserved")
+
+
 def patch_cookie_flush(root: Path) -> None:
     browser_path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali"
     if not browser_path.is_file():
@@ -624,13 +673,14 @@ def main() -> None:
     patch_player_bridge(root)
     patch_browser_client(root)
     patch_cookie_flush(root)
+    patch_phone_media_lock(root)
 
     manifest_text = read(manifest)
     if 'android:minSdkVersion="26"' not in manifest_text:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.10; minSdk 26; Brave/Skip Ads unchanged; async cookie persistence and adaptive WebView DOM/poll scheduling integrated")
+    print("PATCH_OK: package preserved; version 0.1.11; phone media unlocked; inactive-tab/lifecycle pauses preserved; Brave/Skip Ads and adaptive performance optimizations retained")
 
 
 if __name__ == "__main__":
