@@ -243,11 +243,11 @@ def disable_donate_zoom(d):
     # Remove only author_qr_thumb lookup + MediaButtonHelper$2 listener registration.
     # Preserve the separate settings-entry listener and bindCarMicSetting() call.
     del lines[thumb[0]:end_labels[0]]
-    helper_text="\\n".join(lines)+"\\n"
+    helper_text=chr(10).join(lines)+chr(10)
     method_end2=next((i for i in range(method_start+1,len(lines)) if lines[i]==".end method"),None)
     if method_end2 is None:
         die("bindSettingsEntry method malformed after click-listener removal")
-    block="\\n".join(lines[method_start:method_end2])
+    block=chr(10).join(lines[method_start:method_end2])
     if "author_qr_thumb" in block or "MediaButtonHelper$2" in block:
         die("Donate thumbnail click listener still present after patch")
     if "bindCarMicSetting(Landroid/app/Activity;)V" not in block:
