@@ -1,0 +1,160 @@
+name: Build YouTubeCar v17 - No Waze Personal
+
+on:
+  push:
+    branches: [feature/youtubecar-no-waze]
+    paths:
+      - ".github/workflows/build-youtubecar-custom.yml"
+      - "scripts/patch-youtubecar-no-waze.py"
+      - "assets/donate-profile.webp"
+      - "keys/youtubecar-key-transfer-public.pem"
+      - "YoutubeCar-v17 (1).apk"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact source and patches
+        uses: actions/checkout@v4
+        with:
+          ref: feature/youtubecar-no-waze
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Apktool and decode the specified APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "YoutubeCar-v17 (1).apk"
+          test -s assets/donate-profile.webp
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
+          mkdir -p dist
+          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.webp > dist/SOURCE_SHA256SUMS.txt
+      - name: Patch Waze integration, author labels and Donate portrait
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet Pillow
+          python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.webp
+      - name: Rebuild and verify APK package
+        shell: bash
+        run: |
+          set -euo pipefail
+          apktool b decoded -o dist/unsigned.apk
+          SDK="$ANDROID_HOME"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BT/aapt" dump badging dist/unsigned.apk > dist/APK_BADGING.txt
+          grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.1'" dist/APK_BADGING.txt
+          echo "REBUILD_AND_PACKAGE_CHECK_OK"
+      - name: Prepare or reuse signing key
+        id: signing
+        shell: bash
+        env:
+          YT_CAR_SIGNING_BUNDLE_B64: ${{ secrets.YT_CAR_SIGNING_BUNDLE_B64 }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="$HOME/.android/youtubecar"
+          mkdir -p "$SIGN_DIR" dist
+          chmod 700 "$SIGN_DIR"
+          if [[ -n "${YT_CAR_SIGNING_BUNDLE_B64:-}" ]]; then
+            printf '%s' "$YT_CAR_SIGNING_BUNDLE_B64" | base64 --decode | tar -xz -C "$SIGN_DIR"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            echo "SIGNING_KEY_REUSED"
+          else
+            STORE_PASS="$(openssl rand -hex 24)"
+            KEY_PASS="$(openssl rand -hex 24)"
+            keytool -genkeypair -v \
+              -keystore "$SIGN_DIR/youtubecar-release.jks" \
+              -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -alias youtubecar -keyalg RSA -keysize 3072 -validity 10000 \
+              -dname "CN=YTCar Personal Build, OU=YTCar, O=Private Build, C=VN" >/dev/null 2>&1
+            cat > "$SIGN_DIR/signing.properties" <<EOF
+          YT_CAR_SIGNING_STORE_PASSWORD=$STORE_PASS
+          YT_CAR_SIGNING_KEY_ALIAS=youtubecar
+          YT_CAR_SIGNING_KEY_PASSWORD=$KEY_PASS
+          EOF
+            tar -czf "$RUNNER_TEMP/YT_CAR_SIGNING_BUNDLE.tar.gz" -C "$SIGN_DIR" youtubecar-release.jks signing.properties
+            openssl rand -hex 32 > "$RUNNER_TEMP/transfer.pass"
+            openssl enc -aes-256-cbc -salt -pbkdf2 -in "$RUNNER_TEMP/YT_CAR_SIGNING_BUNDLE.tar.gz" -out dist/signing.bundle.enc -pass file:"$RUNNER_TEMP/transfer.pass"
+            openssl pkeyutl -encrypt -pubin -inkey keys/youtubecar-key-transfer-public.pem -in "$RUNNER_TEMP/transfer.pass" -out dist/signing.bundle-key.enc -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256
+            (cd dist && zip -q YTCar-Signing-Key-Export-Encrypted.zip signing.bundle.enc signing.bundle-key.enc)
+            rm -f dist/signing.bundle.enc dist/signing.bundle-key.enc "$RUNNER_TEMP/transfer.pass"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "NEW_SIGNING_KEY_GENERATED_AND_ENCRYPTED_FOR_EXPORT"
+          fi
+          source "$SIGN_DIR/signing.properties"
+          test -s "$SIGN_DIR/youtubecar-release.jks"
+          for v in YT_CAR_SIGNING_STORE_PASSWORD YT_CAR_SIGNING_KEY_ALIAS YT_CAR_SIGNING_KEY_PASSWORD; do
+            if [[ -z "${!v:-}" ]]; then echo "::error::Missing $v in signing bundle"; exit 1; fi
+          done
+          keytool -list -keystore "$SIGN_DIR/youtubecar-release.jks" -storepass "$YT_CAR_SIGNING_STORE_PASSWORD" -alias "$YT_CAR_SIGNING_KEY_ALIAS" >/dev/null
+          echo "SIGNING_KEY_READY"
+      - name: Align, sign and verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          SIGN_DIR="$HOME/.android/youtubecar"
+          source "$SIGN_DIR/signing.properties"
+          "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
+          "$BT/apksigner" sign \
+            --ks "$SIGN_DIR/youtubecar-release.jks" \
+            --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
+            --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
+            --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
+            --out dist/YoutubeCar-v17-NoWaze-Personal.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-NoWaze-Personal.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v17-NoWaze-Personal.apk > dist/SHA256SUMS.txt
+          cat > dist/INSTALL_NOTE.txt <<'EOF'
+          Source APK: YoutubeCar-v17 (1).apk
+          Package: com.ltdat.ytcar
+          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; replaced the author Donate thumbnail with the supplied portrait.
+          Preserved: YouTube playback, Android Auto player, bookmarks, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow.
+          Installation: this APK is signed with a new key, so uninstall the old app first. Back up app data/bookmarks before uninstalling. Package name remains unchanged.
+          Key persistence: a reusable encrypted export is included on the first run; add the provided YT_CAR_SIGNING_BUNDLE_B64 as an Actions secret to reuse this key for future builds.
+          EOF
+          echo "APK_SIGNED_AND_VERIFIED"
+      - name: Commit finished APK to the feature branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp dist/YoutubeCar-v17-NoWaze-Personal.apk ./YoutubeCar-v17-NoWaze-Personal.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add YoutubeCar-v17-NoWaze-Personal.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "Build YouTubeCar v17 without Waze integration"
+            git push origin HEAD:feature/youtubecar-no-waze
+          fi
+      - name: Upload final APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v17-NoWaze-Personal
+          path: |
+            dist/YoutubeCar-v17-NoWaze-Personal.apk
+            dist/INSTALL_NOTE.txt
+            dist/SHA256SUMS.txt
+            dist/SOURCE_SHA256SUMS.txt
+            dist/SIGNING_CERTIFICATE.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload encrypted signing-key backup
+        if: steps.signing.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTCar-Signing-Key-Export-Encrypted
+          path: dist/YTCar-Signing-Key-Export-Encrypted.zip
+          if-no-files-found: error
+          retention-days: 30
