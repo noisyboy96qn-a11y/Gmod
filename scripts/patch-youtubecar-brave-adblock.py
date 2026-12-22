@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "28")
-    manifest.set(ANDROID + "versionName", "0.1.12")
+    manifest.set(ANDROID + "versionCode", "30")
+    manifest.set(ANDROID + "versionName", "0.1.14")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
