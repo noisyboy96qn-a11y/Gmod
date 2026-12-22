@@ -57,7 +57,6 @@ jobs:
             -classpath "$ANDROID_JAR" \
             -d work/classes \
             app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundManager.java \
-            app/src/main/java/com/otonoj1301/ytcar/waze/WazeBackgroundSettingsActivity.java
           find work/classes -type f -name '*.class' -print | sort
           mapfile -t CLASS_FILES < <(find work/classes -type f -name '*.class' | sort)
           "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output work/dex "${CLASS_FILES[@]}"
@@ -108,7 +107,7 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-WazeBackground-Auto.apk
           sha256sum dist/YoutubeCar-v17-WazeBackground-Auto.apk | tee dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
-          YouTubeCar v17 - Waze Mod background-session test build
+          YouTubeCar v17 - Waze Mod always-on background-session build
 
           Ported behavior:
           - Automatic Waze Mod always-on background session shares the existing Waze Data API Binder connection used for alert data on phone and Android Auto.
@@ -125,7 +124,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v17-WazeBackground
+          name: YoutubeCar-v17-WazeBackground-Auto
           path: |
             dist/YoutubeCar-v17-WazeBackground-Auto.apk
             dist/INSTALL_NOTE.txt
