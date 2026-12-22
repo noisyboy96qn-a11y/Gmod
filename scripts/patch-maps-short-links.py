@@ -68,8 +68,21 @@ check_activity = next(
     (x for x in check_app.findall("activity") if x.attrib.get(name) == "com.google.android.maps.MapsActivity"),
     None
 )
-if check_activity is None or not all(supports_value in ("https", "http") for supports_value in ("https", "http")):
-    raise SystemExit("Manifest validation failed")
+def check_supports(scheme_value: str) -> bool:
+    for filt in check_activity.findall("intent-filter"):
+        actions = [x.attrib.get(name) for x in filt.findall("action")]
+        cats = [x.attrib.get(name) for x in filt.findall("category")]
+        if "android.intent.action.VIEW" not in actions:
+            continue
+        if "android.intent.category.DEFAULT" not in cats or "android.intent.category.BROWSABLE" not in cats:
+            continue
+        if any(d.attrib.get(scheme) == scheme_value and d.attrib.get(host) == "maps.app.goo.gl"
+               for d in filt.findall("data")):
+            return True
+    return False
+
+if check_activity is None or not check_supports("https") or not check_supports("http"):
+    raise SystemExit("Manifest validation failed: maps.app.goo.gl filters missing")
 print("PATCH_OK: maps.app.goo.gl registered for HTTPS and HTTP.")
 print("ADDED_SCHEMES:", ",".join(added) if added else "already present")
 print("NOTE: Existing www.google.com/maps and geo handlers were preserved.")
