@@ -42,35 +42,38 @@ jobs:
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           echo "===== APK PACKAGE ====="
           "$BT/aapt" dump badging /tmp/google-maps-clone.apk | head -n 8
-          echo "===== MANIFEST ACTIVITIES AND INTENT FILTERS ====="
+          echo "===== ACTIVITY / ALIAS / INTENT FILTERS ====="
           python3 - <<'PY'
-          import re
+          import xml.etree.ElementTree as ET
           from pathlib import Path
           p = Path("/tmp/gmaps-decoded/AndroidManifest.xml")
-          s = p.read_text(encoding="utf-8")
-          print("PACKAGE / SDK:")
-          for line in s.splitlines():
-              if any(x in line for x in ("<manifest", "android:versionCode", "android:versionName", "uses-sdk")):
-                  print(line.strip())
-          print("\\nACTIVITY / ALIAS / FILTER BLOCKS:")
+          root = ET.parse(p).getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          print("PACKAGE:", root.attrib.get("package"))
+          print("SDK:", root.find("uses-sdk").attrib if root.find("uses-sdk") is not None else None)
+          app = root.find("application")
           for tag in ("activity", "activity-alias"):
-              for m in re.finditer(r"<" + tag + r"\\b[\\s\\S]*?</" + tag + r">", s):
-                  block = m.group(0)
-                  if "intent-filter" in block or tag == "activity-alias":
-                      print(block[:9000])
+              for el in app.findall(tag):
+                  filters = el.findall("intent-filter")
+                  if not filters and tag == "activity":
+                      continue
+                  print(f"\\n<{tag}> {el.attrib}")
+                  for f in filters:
+                      for action in f.findall("action"):
+                          print(" ACTION", action.attrib.get(ns+"name"))
+                      for cat in f.findall("category"):
+                          print(" CATEGORY", cat.attrib.get(ns+"name"))
+                      for data in f.findall("data"):
+                          print(" DATA", data.attrib)
           PY
           echo "===== MATCHING ROUTING STRINGS IN DEX SMALI ====="
           python3 - <<'PY'
           from pathlib import Path
-          import re
           root = Path("/tmp/gmaps-decoded")
-          patterns = [
-              re.compile(x, re.I) for x in [
-                  r"maps\\.app\\.goo\\.gl", r"maps\\.google\\.com",
-                  r"google\\.com/maps", r"geo:", r"google\\.navigation:",
-                  r"android\\.intent\\.action\\.VIEW", r"getData",
-                  r"onNewIntent", r"android/net/Uri;->get",
-              ]
+          tokens = [
+              "maps.app.goo.gl", "maps.google.com", "google.com/maps",
+              "geo:", "google.navigation:", "android.intent.action.view",
+              "->getdata()", "->onnewintent(", "landroid/net/uri;"
           ]
           shown = 0
           for p in root.glob("smali*/**/*.smali"):
@@ -78,23 +81,22 @@ jobs:
                   lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
               except OSError:
                   continue
-              indexes = [i for i, line in enumerate(lines) if any(rx.search(line) for rx in patterns)]
-              if not indexes:
+              low = [line.lower() for line in lines]
+              hits = [i for i, line in enumerate(low) if any(t in line for t in tokens)]
+              if not hits:
                   continue
-              # Limit output to useful classes, with short context around each hit.
-              print(f"--- {p.relative_to(root)} ({len(indexes)} hits) ---")
-              picked = []
-              for i in indexes[:8]:
-                  a, b = max(0, i-3), min(len(lines), i+5)
-                  picked.extend(range(a,b))
+              print(f"--- {p.relative_to(root)} ({len(hits)} hits) ---")
+              picked = set()
+              for i in hits[:10]:
+                  picked.update(range(max(0, i-3), min(len(lines), i+5)))
               last = -1
-              for i in sorted(set(picked)):
+              for i in sorted(picked):
                   if i > last + 1:
                       print("...")
                   print(f"{i+1}: {lines[i]}")
                   last = i
               shown += 1
-              if shown >= 35:
+              if shown >= 45:
                   print("MATCH CLASS LIMIT REACHED")
                   break
           print(f"TOTAL MATCHING CLASSES SHOWN: {shown}")
