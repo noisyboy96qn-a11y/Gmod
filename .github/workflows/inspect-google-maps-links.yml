@@ -1,0 +1,101 @@
+name: Inspect Google Maps clone link handling
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-google-maps-links.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download and decode Google Maps clone
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_URL="https://github.com/noisyboy96qn-a11y/Gmod/releases/download/1.0/Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk"
+          curl -fL --retry 3 "$APK_URL" -o /tmp/google-maps-clone.apk
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f /tmp/google-maps-clone.apk -o /tmp/gmaps-decoded
+
+      - name: Report package, activities, intent filters and link-routing code
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          echo "===== APK PACKAGE ====="
+          "$BT/aapt" dump badging /tmp/google-maps-clone.apk | head -n 8
+          echo "===== MANIFEST ACTIVITIES AND INTENT FILTERS ====="
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path("/tmp/gmaps-decoded/AndroidManifest.xml")
+          s = p.read_text(encoding="utf-8")
+          print("PACKAGE / SDK:")
+          for line in s.splitlines():
+              if any(x in line for x in ("<manifest", "android:versionCode", "android:versionName", "uses-sdk")):
+                  print(line.strip())
+          print("\\nACTIVITY / ALIAS / FILTER BLOCKS:")
+          for tag in ("activity", "activity-alias"):
+              for m in re.finditer(r"<" + tag + r"\\b[\\s\\S]*?</" + tag + r">", s):
+                  block = m.group(0)
+                  if "intent-filter" in block or tag == "activity-alias":
+                      print(block[:9000])
+          PY
+          echo "===== MATCHING ROUTING STRINGS IN DEX SMALI ====="
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path("/tmp/gmaps-decoded")
+          patterns = [
+              re.compile(x, re.I) for x in [
+                  r"maps\\.app\\.goo\\.gl", r"maps\\.google\\.com",
+                  r"google\\.com/maps", r"geo:", r"google\\.navigation:",
+                  r"android\\.intent\\.action\\.VIEW", r"getData",
+                  r"onNewIntent", r"android/net/Uri;->get",
+              ]
+          ]
+          shown = 0
+          for p in root.glob("smali*/**/*.smali"):
+              try:
+                  lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+              except OSError:
+                  continue
+              indexes = [i for i, line in enumerate(lines) if any(rx.search(line) for rx in patterns)]
+              if not indexes:
+                  continue
+              # Limit output to useful classes, with short context around each hit.
+              print(f"--- {p.relative_to(root)} ({len(indexes)} hits) ---")
+              picked = []
+              for i in indexes[:8]:
+                  a, b = max(0, i-3), min(len(lines), i+5)
+                  picked.extend(range(a,b))
+              last = -1
+              for i in sorted(set(picked)):
+                  if i > last + 1:
+                      print("...")
+                  print(f"{i+1}: {lines[i]}")
+                  last = i
+              shown += 1
+              if shown >= 35:
+                  print("MATCH CLASS LIMIT REACHED")
+                  break
+          print(f"TOTAL MATCHING CLASSES SHOWN: {shown}")
+          PY
