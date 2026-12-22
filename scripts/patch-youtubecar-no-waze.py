@@ -16,6 +16,7 @@ def cut(path, method, start, end, replacement=None):
     ee=[i for i in range(ms[0],me) if end in a[i]]
     if len(ss)!=1 or len(ee)!=1 or ee[0]<=ss[0]: die(f"{method}: bad cut markers")
     del a[ss[0]:ee[0]]
+    if replacement is not None: a.insert(ss[0], replacement)
     wr(path,"\n".join(a)+"\n")
 def remove_methods(path, headers=(), bodies=()):
     a=rd(path).splitlines(); out=[]; i=0; n=0
