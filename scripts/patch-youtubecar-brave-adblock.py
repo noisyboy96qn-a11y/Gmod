@@ -85,13 +85,36 @@ def patch_player_bridge(root: Path) -> None:
     # Replace the 250 ms full-page polling loop with player and navigation events.
     old_ad_state = r'''    var wasAdMuted = false;
 '''
-    # Preserve the variable because the separate Auto Unmute feature uses it
-    # as a guard; without Skip Ads it remains false for the whole page session.
+    # Preserve the original mute restoration state; it is used only while an
+    # ad is active and is cleared when normal playback resumes.
     new_ad_state = r'''    var wasAdMuted = false;
 '''
     script = replace_exact(script, old_ad_state, new_ad_state, "Auto Skip Ads event state")
 
-    old_ad_handler = r'''      var v = document.querySelector('.html5-video-player video') || document.querySelector('video');
+    old_ad_handler = r'''      var v = document.querySelector('video');
+      if (isAd) {
+        var skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+        for (var i = 0; i < skipBtns.length; i++) {
+          try { skipBtns[i].click(); } catch (e) {}
+        }
+        if (v) {
+          if (!v.muted) {
+            v.muted = true;
+            wasAdMuted = true;
+          }
+          if (Number.isFinite(v.duration) && v.duration > 0.5 && v.readyState >= 2 && v.currentTime < v.duration - 0.2) {
+            try { v.currentTime = v.duration - 0.1; } catch (e) {}
+          }
+        }
+      } else if (wasAdMuted && v) {
+        v.muted = false;
+        wasAdMuted = false;
+        if (v.paused && !background) {
+          try { v.play(); } catch (e) {}
+        }
+      }
+'''
+    new_ad_handler = r'''      var v = document.querySelector('.html5-video-player video') || document.querySelector('video');
       if (isAd) {
         var player = document.querySelector('.html5-video-player');
         var skipSelector = '.ytp-ad-skip-button:not([disabled]), .ytp-ad-skip-button-modern:not([disabled]), .ytp-skip-ad-button:not([disabled])';
@@ -139,9 +162,6 @@ def patch_player_bridge(root: Path) -> None:
           try { v.play(); } catch (e) {}
         }
       }
-'''
-    new_ad_handler = r'''      // Intentionally disabled in the Brave-only ad-blocking experiment.
-      return;
 '''
     script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
 
