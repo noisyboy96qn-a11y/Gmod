@@ -33,8 +33,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           chmod +x /usr/local/bin/apktool
-          # Preserve the original resource table: upstream uses invalid mcc9999/mnc9999 qualifiers.
-          apktool d -f --no-res /tmp/google-maps-clone.apk -o decoded
+          apktool d -f /tmp/google-maps-clone.apk -o decoded
           mkdir -p dist
 
       - name: Add Maps short-link receiver
@@ -46,8 +45,26 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          # Rebuild the edited manifest and dex; resources.arsc remains untouched
-          # because decode used --no-res.
+          # The upstream APK contains resource folders with impossible MCC 9999
+          # qualifiers. AAPT2 refuses to compile them; preserve a copy and exclude
+          # only those unreachable configurations from this rebuild.
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          import zipfile
+          root = Path("decoded/res")
+          excluded = sorted(p for p in root.iterdir() if p.is_dir() and "mcc9999" in p.name.lower())
+          if not excluded:
+              raise SystemExit("Expected the known mcc9999 resource folders; refusing an unreviewed rebuild path.")
+          with zipfile.ZipFile("dist/excluded-invalid-mcc-resources.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for folder in excluded:
+                  for item in folder.rglob("*"):
+                      if item.is_file():
+                          z.write(item, item.relative_to("decoded"))
+                  shutil.rmtree(folder)
+          print("EXCLUDED_INVALID_CONFIGS:", ", ".join(p.name for p in excluded))
+          print("RESOURCE_FILES_PRESERVED_IN_AUDIT_ZIP: dist/excluded-invalid-mcc-resources.zip")
+          PY
           apktool b decoded -o dist/unsigned.apk
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           keytool -genkeypair -v \
@@ -62,6 +79,12 @@ jobs:
             --out dist/Google_Maps_Clone-ShortLinks-Test.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs dist/Google_Maps_Clone-ShortLinks-Test.apk
           sha256sum /tmp/google-maps-clone.apk dist/Google_Maps_Clone-ShortLinks-Test.apk > dist/SHA256SUMS.txt
+          cat > dist/RESOURCE_COMPATIBILITY_NOTE.txt <<'EOF'
+          The source APK includes resource directories using invalid Android MCC qualifier mcc9999.
+          AAPT2 rejects those directory names during resource compilation. Only those unreachable
+          resource configurations were excluded from this rebuild; a copy is supplied as
+          excluded-invalid-mcc-resources.zip for audit. All other decoded resources are retained.
+          EOF
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Base: Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk (Release 1.0)
           Change: Add HTTP and HTTPS VIEW/BROWSABLE intent filters for maps.app.goo.gl on com.google.android.maps.MapsActivity.
@@ -79,5 +102,7 @@ jobs:
             dist/Google_Maps_Clone-ShortLinks-Test.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
+            dist/RESOURCE_COMPATIBILITY_NOTE.txt
+            dist/excluded-invalid-mcc-resources.zip
           if-no-files-found: error
           retention-days: 14
