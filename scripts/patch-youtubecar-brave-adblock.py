@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "24")
-    manifest.set(ANDROID + "versionName", "0.1.8")
+    manifest.set(ANDROID + "versionCode", "25")
+    manifest.set(ANDROID + "versionName", "0.1.9")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -362,6 +362,53 @@ def patch_browser_client(root: Path) -> None:
     print("PATCH_OK: prewarmed Brave request filtering; Googlevideo playback fast-path retained; YouTube image/API fast-paths narrowed; cosmetics limited to YouTube pages")
 
 
+def patch_cookie_flush(root: Path) -> None:
+    browser_path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali"
+    if not browser_path.is_file():
+        fail("PlayerScreen$BrowserClient.smali not found for cookie flush optimization")
+    browser_lines = read(browser_path).splitlines()
+    start, end = method_bounds(
+        browser_lines,
+        "onPageFinished(Landroid/webkit/WebView;Ljava/lang/String;)V",
+    )
+    block = browser_lines[start:end + 1]
+    flush_calls = [i for i, line in enumerate(block) if "Landroid/webkit/CookieManager;->flush()V" in line]
+    if len(flush_calls) != 1:
+        fail(f"expected one synchronous CookieManager.flush call in onPageFinished; found {len(flush_calls)}")
+    if any("CookieFlushScheduler;->schedule()V" in line for line in block):
+        fail("asynchronous cookie flush already patched")
+    flush_index = flush_calls[0]
+    # Remove the now-unneeded CookieManager.getInstance() + move-result pair
+    # when it is directly adjacent to flush; otherwise replace only flush.
+    if (flush_index >= 2
+            and "move-result-object" in block[flush_index - 1]
+            and "Landroid/webkit/CookieManager;->getInstance()" in block[flush_index - 2]):
+        del block[flush_index - 2:flush_index + 1]
+        block.insert(flush_index - 2, "    invoke-static {}, Lcom/ltdat/ytcar/adblock/CookieFlushScheduler;->schedule()V")
+    else:
+        block[flush_index] = "    invoke-static {}, Lcom/ltdat/ytcar/adblock/CookieFlushScheduler;->schedule()V"
+    if any("Landroid/webkit/CookieManager;->flush()V" in line for line in block):
+        fail("synchronous CookieManager.flush remains in onPageFinished")
+    browser_lines[start:end + 1] = block
+    write(browser_path, "\n".join(browser_lines) + "\n")
+
+    player_path = root / "smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali"
+    if not player_path.is_file():
+        fail("PlayerScreen.smali not found for pause-time cookie flush")
+    player_lines = read(player_path).splitlines()
+    start, end = method_bounds(player_lines, "pause()V")
+    pause_block = player_lines[start:end + 1]
+    if any("CookieFlushScheduler;->flushSoon()V" in line for line in pause_block):
+        fail("pause-time cookie flush already patched")
+    pause_block.insert(
+        end - start,
+        "    invoke-static {}, Lcom/ltdat/ytcar/adblock/CookieFlushScheduler;->flushSoon()V",
+    )
+    player_lines[start:end + 1] = pause_block
+    write(player_path, "\n".join(player_lines) + "\n")
+    print("PATCH_OK: cookie persistence is debounced on a worker thread; app pause requests an immediate asynchronous flush")
+
+
 def copy_payload(root: Path, payload: Path, filter_dir: Path) -> None:
     resources = payload / "assets/adblock/resources.json"
     if not resources.is_file():
@@ -415,13 +462,14 @@ def main() -> None:
     copy_payload(root, payload, filter_dir)
     patch_player_bridge(root)
     patch_browser_client(root)
+    patch_cookie_flush(root)
 
     manifest_text = read(manifest)
     if 'android:minSdkVersion="26"' not in manifest_text:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.8; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven with no document-wide duplicate ad scan")
+    print("PATCH_OK: package preserved; version 0.1.9; minSdk 26; Brave payload and asynchronous debounced cookie persistence integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup remain unchanged")
 
 
 if __name__ == "__main__":
