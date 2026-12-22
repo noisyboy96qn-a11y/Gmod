@@ -409,7 +409,10 @@ def patch_player_bridge(root: Path) -> None:
       if (videoChanged && navigationChanged) break;
     }
 
-    if (videoChanged) {\n      attachYoutubeAdObserver();\n      scheduleScan();\n    }
+    if (videoChanged) {
+      attachYoutubeAdObserver();
+      scheduleScan();
+    }
     if (navigationChanged) {
       navigationDirty = true;
       scheduleMutationReport();
@@ -450,7 +453,7 @@ def patch_player_bridge(root: Path) -> None:
 
     if "function handleYoutubeAds()" not in script or "handleYoutubeAds();" not in script:
         fail("Hybrid Skip Ads fallback verification failed")
-    if "button[class*=\\"skip\\"]" in script:
+    if 'button[class*="skip"]' in script:
         fail("unsafe generic Skip button selector remains")
     write(path, script)
     print("PATCH_OK: Brave adblock primary + optimized event-driven Skip Ads fallback; adaptive DOM/poll optimizations retained")
