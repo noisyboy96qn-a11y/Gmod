@@ -6,7 +6,7 @@ import re, shutil, sys, xml.etree.ElementTree as ET
 def die(s): raise SystemExit("PATCH_ERROR: "+s)
 def rd(p): return p.read_text(encoding="utf-8")
 def wr(p,s): p.write_text(s,encoding="utf-8")
-def cut(path, method, start, end):
+def cut(path, method, start, end, replacement=None):
     a=rd(path).splitlines()
     ms=[i for i,x in enumerate(a) if x.startswith(".method ") and method in x]
     if len(ms)!=1: die(f"{path}: method {method}: {len(ms)} matches")
@@ -42,6 +42,17 @@ def remove_method_blocks_containing(path, tokens):
         i=j+1
     wr(path,"\n".join(out)+"\n"); return n
 
+def remove_instruction_range(path, method, start_token, end_token):
+    a=rd(path).splitlines(); ms=[i for i,x in enumerate(a) if x.startswith(".method ") and method in x]
+    if len(ms)!=1: die(f"{path}: method {method}: {len(ms)} matches")
+    me=next((i for i in range(ms[0]+1,len(a)) if a[i]==".end method"),None)
+    if me is None: die(f"{method}: missing end")
+    starts=[i for i in range(ms[0],me) if start_token in a[i]]
+    ends=[i for i in range(ms[0],me) if end_token in a[i]]
+    if len(starts)!=1 or len(ends)!=1 or ends[0]<starts[0]: die(f"{method}: Waze instruction range ambiguous")
+    del a[starts[0]:ends[0]+1]
+    wr(path,"\\n".join(a)+"\\n")
+
 def remove_lines(path, tokens):
     a=rd(path).splitlines()
     wr(path,"\n".join(x for x in a if not any(t in x for t in tokens))+"\n")
@@ -50,7 +61,7 @@ def patch_main(d):
     if p is None: die("MainActivity.smali missing")
     cut(p,"<init>()V","    .line 121","    .line 134")
     cut(p,"onCreate(Landroid/os/Bundle;)V","    .line 234","    .line 268")
-    cut(p,"onDestroy()V","    .line 1329","    .line 1330")
+    cut(p,"onDestroy()V","    .line 1329","    .line 1330",replacement="    :cond_2")
     remove_lines(p,("->updateWazeSettings()V","pendingWazeHost:","wazeAccessLauncher:","wazeSettingsPreview:"))
     remove_methods(p)
     remove_method_blocks_containing(p,("->lambda$onCreate$20(","->lambda$onCreate$21(","$r8$lambda$dri7UDGt8pR150gZUeIM0lwXMSY","$r8$lambda$xtWUwaqrK2aYJsSxdrmVnHEGt1U","$r8$lambda$VM6Tdx1lbbwQ-9sAQOKy0LdjXX8"))
@@ -59,7 +70,7 @@ def patch_player(d):
     if p is None: die("PlayerScreen.smali missing")
     cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
     cut(p,"compact(Z)V","    .line 865","    .line 866")
-    cut(p,"showFullViewPlayback(Z)V","    .line 808","    .line 809")
+    remove_instruction_range(p,"showFullViewPlayback(Z)V","->wazeBubble:","WazeBubbleView;->bringToFront()V")
     cut(p,"destroy()V","    .line 1215","    .line 1217")
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
@@ -90,7 +101,7 @@ def remove_bytecode(d):
         for folder in (root/"com/otonoj1301/ytcar/waze",root/"com/wazemod/api"):
             if folder.exists(): shutil.rmtree(folder); n+=1
         for p in list(root.rglob("*.smali")):
-            if p.name in ("MainActivity$3.smali","MainActivity$ExternalSyntheticLambda21.smali","MainActivity$ExternalSyntheticLambda23.smali","MainActivity$ExternalSyntheticLambda36.smali","MainActivity$ExternalSyntheticLambda67.smali","PlayerScreen$ExternalSyntheticLambda7.smali","PlayerScreen$ExternalSyntheticLambda8.smali"):
+            if p.name in ("MainActivity$3.smali","MainActivity$ExternalSyntheticLambda21.smali","MainActivity$ExternalSyntheticLambda23.smali","MainActivity$ExternalSyntheticLambda67.smali","PlayerScreen$ExternalSyntheticLambda7.smali","PlayerScreen$ExternalSyntheticLambda8.smali"):
                 p.unlink(); n+=1; continue
             s=rd(p)
             if p.name.startswith("R$"):
