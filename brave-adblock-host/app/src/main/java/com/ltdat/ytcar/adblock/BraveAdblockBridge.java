@@ -133,6 +133,12 @@ public final class BraveAdblockBridge {
             String url = uri.toString();
             if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
 
+            // Preserve YouTube video and in-stream ad media. Brave's general
+            // lists can classify googlevideo playback segments as ad-like media;
+            // blocking one segment stalls the player indefinitely. The legacy
+            // in-player Skip Ads routine remains responsible for in-stream ads.
+            if (host(uri.getHost(), "googlevideo.com")) return null;
+
             // No WebView methods are called here: Android invokes this callback
             // on a thread other than the UI thread.
             ensureInit(null);
