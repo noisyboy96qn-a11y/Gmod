@@ -67,6 +67,7 @@ jobs:
           PY
           apktool b decoded -o dist/unsigned.apk
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
+          mkdir -p "$HOME/.android"
           keytool -genkeypair -v \
             -keystore "$HOME/.android/gmaps-test.keystore" \
             -storepass android -keypass android \
