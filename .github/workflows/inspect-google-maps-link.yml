@@ -1,0 +1,118 @@
+name: Inspect Google Maps clone deep links
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-google-maps-link.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download Google Maps clone from Release 1.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p input output "$HOME/.android"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/noisyboy96qn-a11y/Gmod/releases/download/1.0/Google_Maps-clone-v26.44.06.1006895251-ShindouAris_Patches-v1.19.0.apk" \
+            -o input/google-maps-clone.apk
+          sha256sum input/google-maps-clone.apk | tee output/apk-sha256.txt
+          test "$(stat -c%s input/google-maps-clone.apk)" -gt 100000000
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Decode APK and inspect manifest and URI handling
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f input/google-maps-clone.apk -o decoded >/dev/null
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BT/aapt" dump badging input/google-maps-clone.apk > output/badging.txt
+          cp decoded/AndroidManifest.xml output/AndroidManifest.xml
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          report = []
+          manifest = Path("decoded/AndroidManifest.xml")
+          root = ET.parse(manifest).getroot()
+          A = "{http://schemas.android.com/apk/res/android}"
+          report.append("=== PACKAGE ===")
+          report.append("package=" + root.attrib.get("package", ""))
+          app = root.find("application")
+          report.append("application=" + str(app.attrib if app is not None else None))
+          report.append("\\n=== ACTIVITIES / INTENT FILTERS ===")
+          if app is not None:
+              for tag in list(app):
+                  if tag.tag not in ("activity", "activity-alias", "service", "receiver"):
+                      continue
+                  name = tag.attrib.get(A+"name", "")
+                  exported = tag.attrib.get(A+"exported", "(implicit)")
+                  report.append(f"\\n[{tag.tag}] {name} exported={exported}")
+                  for f in tag.findall("intent-filter"):
+                      actions = [x.attrib.get(A+"name", "") for x in f.findall("action")]
+                      cats = [x.attrib.get(A+"name", "") for x in f.findall("category")]
+                      datas = [x.attrib for x in f.findall("data")]
+                      report.append(f"  priority={f.attrib.get(A+'priority','0')} actions={actions} categories={cats} data={datas}")
+          report.append("\\n=== URI / INTENT CODE SEARCH ===")
+          patterns = [
+              r"getData\\(\\)Landroid/net/Uri;",
+              r"getIntent\\(\\)Landroid/content/Intent;",
+              r"onNewIntent",
+              r"google\\.com/maps|maps\\.google\\.com|maps\\.app\\.goo\\.gl",
+              r"geo:|comgooglemaps",
+              r"android\\.intent\\.action\\.VIEW",
+              r"startActivity",
+          ]
+          files = list(Path("decoded").glob("smali*/**/*.smali"))
+          counts = {p: 0 for p in patterns}
+          for file in files:
+              try:
+                  lines = file.read_text(errors="ignore").splitlines()
+              except OSError:
+                  continue
+              selected = []
+              for i, line in enumerate(lines, 1):
+                  for p in patterns:
+                      if re.search(p, line, re.I):
+                          counts[p] += 1
+                          if len(selected) < 8:
+                              selected.append(f"{i}: {line.strip()[:240]}")
+                          break
+              if selected:
+                  report.append(f"\\n-- {file} --")
+                  report.extend(selected)
+          report.append("\\n=== SEARCH COUNTS ===")
+          report.extend(f"{p}: {n}" for p, n in counts.items())
+          Path("output/deep-link-report.txt").write_text("\\n".join(report), encoding="utf-8")
+          print("\\n".join(report[:260]))
+          PY
+
+      - name: Upload inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-maps-clone-deep-link-inspection
+          path: |
+            output/deep-link-report.txt
+            output/AndroidManifest.xml
+            output/badging.txt
+            output/apk-sha256.txt
+          if-no-files-found: error
+          retention-days: 14
