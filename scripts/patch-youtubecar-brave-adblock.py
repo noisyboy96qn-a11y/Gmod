@@ -85,7 +85,9 @@ def patch_player_bridge(root: Path) -> None:
     # Replace the 250 ms full-page polling loop with player and navigation events.
     old_ad_state = r'''    var wasAdMuted = false;
 '''
-    new_ad_state = r'''    // Brave-only build: no Skip Ads state.
+    # Preserve the variable because the separate Auto Unmute feature uses it
+    # as a guard; without Skip Ads it remains false for the whole page session.
+    new_ad_state = r'''    var wasAdMuted = false;
 '''
     script = replace_exact(script, old_ad_state, new_ad_state, "Auto Skip Ads event state")
 
@@ -330,7 +332,6 @@ def patch_player_bridge(root: Path) -> None:
         "ytp-ad-skip-button",
         "ytp-ad-skip-button-modern",
         "ytp-skip-ad-button",
-        "wasAdMuted",
         "lastSkipClickAt",
         "lastSeekAdKey",
         "scheduleAdCheck",
