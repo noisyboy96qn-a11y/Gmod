@@ -41,10 +41,9 @@ def main():
   with zipfile.ZipFile(op,"w") as out:
    for i in base.infolist():out.writestr(i,base.read(i.filename))
    out.writestr(target,pay.read(pd[0]),compress_type=zipfile.ZIP_DEFLATED)
-   for i in pay.infolist():
-    if i.filename.startswith(("lib/","assets/")):
-     if i.filename in names:raise SystemExit("Archive collision: "+i.filename)
-     out.writestr(i,pay.read(i.filename),compress_type=zipfile.ZIP_DEFLATED)
+   # The patcher has already copied filter assets and native libraries into the
+   # decoded base APK. Only the minimal bridge DEX belongs in this merge stage.
+
  with zipfile.ZipFile(op) as chk:
   alln=sorted((n for n in chk.namelist() if num(n)),key=num);seen=set()
   for n in alln:
@@ -53,5 +52,7 @@ def main():
     seen.add(c)
   req={"Lcom/ltdat/ytcar/adblock/BraveAdblockBridge;","Lorg/mlm/adblock/AdblockEngine;","Lorg/mlm/adblock/AdblockEngine$Decision;","Lorg/mlm/adblock/AdblockEngine$Cosmetics;"}
   if req-seen:raise SystemExit("Missing Brave classes: "+", ".join(sorted(req-seen)))
+  for required_file in ("assets/adblock/resources.json","assets/adblock/filter-list.txt","assets/adblock/filter-list.sha256","lib/arm64-v8a/libadblock_ffi.so","lib/armeabi-v7a/libadblock_ffi.so"):
+   if required_file not in chk.namelist(): raise SystemExit("Base APK missing copied payload file: "+required_file)
  print("MERGED_DEX="+target);print("TOTAL_DEX="+",".join(alln));print("DEX_CLASS_COUNT="+str(len(seen)));print("DEX_DUPLICATE_CHECK=PASS")
 if __name__=="__main__":main()
