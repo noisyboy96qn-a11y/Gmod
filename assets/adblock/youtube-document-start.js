@@ -7,7 +7,7 @@
         host !== 'youtube-nocookie.com' && !host.endsWith('.youtube-nocookie.com')) return;
     if (window.__YTCarBraveDocumentStart) return;
     window.__YTCarBraveDocumentStart = {
-      version: 2,
+      version: 1,
       fetchResponses: 0,
       xhrResponses: 0,
       prunedProperties: 0
@@ -64,29 +64,13 @@
           playerAds: true,
           adPlacements: true,
           adSlots: true,
-          adBreakHeartbeatParams: true,
-          adSlotRenderer: true,
-          instreamVideoAdRenderer: true,
-          playerLegacyDesktopYtdWatchAdsRenderer: true,
-          displayAdRenderer: true,
-          mastheadAdRenderer: true,
-          promotedVideoRenderer: true,
-          compactPromotedVideoRenderer: true,
-          promotedSparklesWebRenderer: true,
-          promotedItemRenderer: true
+          adBreakHeartbeatParams: true
         };
       } else {
         keys = {
           adSlotRenderer: true,
           adPlacements: true,
-          adSlots: true,
-          instreamVideoAdRenderer: true,
-          displayAdRenderer: true,
-          mastheadAdRenderer: true,
-          promotedVideoRenderer: true,
-          compactPromotedVideoRenderer: true,
-          promotedSparklesWebRenderer: true,
-          promotedItemRenderer: true
+          adSlots: true
         };
       }
 
@@ -104,37 +88,74 @@
       }
     }
 
-    // Patch the shared Response prototype instead of individual fetch results.
-    // This also covers response.clone().json()/text(), which YouTube may use
-    // internally and which can bypass per-instance wrappers.
-    if (typeof window.Response === 'function' && Response.prototype) {
-      var responsePrototype = Response.prototype;
-      var nativeResponseJson = responsePrototype.json;
-      var nativeResponseText = responsePrototype.text;
+    if (typeof window.fetch === 'function') {
+      var nativeFetch = window.fetch;
+      window.fetch = function () {
+        var args = arguments;
+        var kind = endpointKind(args[0]);
+        var promise = nativeFetch.apply(this, args);
+        if (!kind || !promise || typeof promise.then !== 'function') return promise;
 
-      if (typeof nativeResponseJson === 'function') {
-        responsePrototype.json = function () {
-          var kind = endpointKind(this && this.url);
-          var result = nativeResponseJson.apply(this, arguments);
-          if (!kind || !result || typeof result.then !== 'function') return result;
-          return result.then(function (data) {
-            window.__YTCarBraveDocumentStart.fetchResponses++;
-            return sanitize(data, kind);
-          });
-        };
-      }
+        return promise.then(function (response) {
+          if (!response || typeof response.clone !== 'function') return response;
+          var nativeJson = response.json;
+          var nativeText = response.text;
+          var nativeClone = response.clone;
 
-      if (typeof nativeResponseText === 'function') {
-        responsePrototype.text = function () {
-          var kind = endpointKind(this && this.url);
-          var result = nativeResponseText.apply(this, arguments);
-          if (!kind || !result || typeof result.then !== 'function') return result;
-          return result.then(function (text) {
-            window.__YTCarBraveDocumentStart.fetchResponses++;
-            return filteredText(text, kind);
-          });
+          try {
+            if (typeof nativeJson === 'function') {
+              response.json = function () {
+                return nativeJson.apply(this, arguments).then(function (data) {
+                  window.__YTCarBraveDocumentStart.fetchResponses++;
+                  return sanitize(data, kind);
+                });
+              };
+            }
+            if (typeof nativeText === 'function') {
+              response.text = function () {
+                return nativeText.apply(this, arguments).then(function (text) {
+                  window.__YTCarBraveDocumentStart.fetchResponses++;
+                  return filteredText(text, kind);
+                });
+              };
+            }
+            response.clone = function () {
+              var clone = nativeClone.apply(this, arguments);
+              return wrapFetchResponse(clone, kind);
+            };
+          } catch (ignored) {}
+          return response;
+        });
+      };
+    }
+
+    function wrapFetchResponse(response, kind) {
+      if (!response) return response;
+      var nativeJson = response.json;
+      var nativeText = response.text;
+      var nativeClone = response.clone;
+      try {
+        if (typeof nativeJson === 'function') {
+          response.json = function () {
+            return nativeJson.apply(this, arguments).then(function (data) {
+              window.__YTCarBraveDocumentStart.fetchResponses++;
+              return sanitize(data, kind);
+            });
+          };
+        }
+        if (typeof nativeText === 'function') {
+          response.text = function () {
+            return nativeText.apply(this, arguments).then(function (text) {
+              window.__YTCarBraveDocumentStart.fetchResponses++;
+              return filteredText(text, kind);
+            });
+          };
+        }
+        response.clone = function () {
+          return wrapFetchResponse(nativeClone.apply(this, arguments), kind);
         };
-      }
+      } catch (ignored) {}
+      return response;
     }
 
     if (typeof window.XMLHttpRequest === 'function') {
