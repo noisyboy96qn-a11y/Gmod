@@ -53,6 +53,23 @@ def remove_instruction_range(path, method, start_token, end_token):
     del a[starts[0]:ends[0]+1]
     wr(path,"\\n".join(a)+"\\n")
 
+def remove_waze_cleanup(path):
+    a=rd(path).splitlines()
+    candidates=[]
+    for i,line in enumerate(a):
+        if "WazeModClient;->release()V" in line:
+            candidates.append(i)
+    if len(candidates)!=1: die(f"{path}: expected one WazeModClient.release, found {len(candidates)}")
+    start=candidates[0]
+    begin=next((i for i in range(start-1,-1,-1) if "->wazeClient:" in a[i]),None)
+    end=next((i for i in range(start+1,len(a)) if "WazeBubbleView;->release()V" in a[i]),None)
+    if begin is None or end is None: die("Waze cleanup bytecode range incomplete")
+    # Remove only the two field reads and release calls, leaving the following
+    # playback-preference cleanup in the same lifecycle method untouched.
+    if "->wazeBubble:" not in a[end-1]: die("Waze bubble release sequence changed unexpectedly")
+    del a[begin:end+1]
+    wr(path,"\\n".join(a)+"\\n")
+
 def remove_lines(path, tokens):
     a=rd(path).splitlines()
     wr(path,"\n".join(x for x in a if not any(t in x for t in tokens))+"\n")
@@ -71,7 +88,7 @@ def patch_player(d):
     cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
     cut(p,"compact(Z)V","    .line 865","    .line 866")
     remove_instruction_range(p,"showFullViewPlayback(Z)V","->wazeBubble:","WazeBubbleView;->bringToFront()V")
-    cut(p,"destroy()V","    .line 1215","    .line 1217")
+    remove_waze_cleanup(p)
     remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
 def patch_manifest(d):
