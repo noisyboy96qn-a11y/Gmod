@@ -47,7 +47,7 @@ public final class BraveAdblockBridge {
    AdblockEngine e=engine;if(e==null)return null;
    String source=view.getUrl();if(source==null||(!source.startsWith("http://")&&!source.startsWith("https://")))source=url;
    String accept=null;for(Map.Entry<String,String> h:req.getRequestHeaders().entrySet())if("accept".equalsIgnoreCase(h.getKey())){accept=h.getValue();break;}
-   Decision d=e.check(url,source,requestType(uri,accept));
+   AdblockEngine.Decision d=e.check(url,source,requestType(uri,accept));
    String rewritten=d.rewritten;if(rewritten!=null&&!rewritten.isEmpty()&&!rewritten.equals(url))return redirect(rewritten);
    if(d.redirect!=null&&!d.redirect.isEmpty()){WebResourceResponse data=data(d.redirect);if(data!=null)return data;if(d.redirect.startsWith("http://")||d.redirect.startsWith("https://"))return redirect(d.redirect);}
    return d.matched?empty():null;
