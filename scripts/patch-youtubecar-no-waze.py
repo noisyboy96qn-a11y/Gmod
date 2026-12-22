@@ -70,8 +70,9 @@ def remove_lines(path, tokens):
     a=rd(path).splitlines()
     wr(path,"\n".join(x for x in a if not any(t in x for t in tokens))+"\n")
 def patch_main(d):
-    p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/MainActivity.smali")),None)
-    if p is None: die("MainActivity.smali missing")
+    candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/MainActivity.smali") if "WazeModClient" in rd(p) or "wazeSettingsPreview" in rd(p)]
+    if len(candidates)!=1: die(f"expected one Waze-enabled MainActivity smali, found {len(candidates)}")
+    p=candidates[0]
     cut(p,"<init>()V","    .line 121","    .line 134")
     cut(p,"onCreate(Landroid/os/Bundle;)V","    .line 234","    .line 268")
     cut(p,"onDestroy()V","    .line 1329","    .line 1330",replacement="    :cond_2")
@@ -79,8 +80,9 @@ def patch_main(d):
     remove_methods(p)
     remove_method_blocks_containing(p,("->lambda$onCreate$20(","->lambda$onCreate$21(","$r8$lambda$dri7UDGt8pR150gZUeIM0lwXMSY","$r8$lambda$xtWUwaqrK2aYJsSxdrmVnHEGt1U","$r8$lambda$VM6Tdx1lbbwQ-9sAQOKy0LdjXX8"))
 def patch_player(d):
-    p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")),None)
-    if p is None: die("PlayerScreen.smali missing")
+    candidates=[p for p in d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali") if "WazeModClient;->release()V" in rd(p) and "WazeBubbleView;->release()V" in rd(p)]
+    if len(candidates)!=1: die(f"expected one Waze-enabled PlayerScreen smali, found {len(candidates)}")
+    p=candidates[0]
     remove_waze_cleanup(p)
     cut(p,"<init>(Lcom/otonoj1301/ytcar/ui/UiHost;)V","    .line 195","    .line 208")
     cut(p,"compact(Z)V","    .line 865","    .line 866")
