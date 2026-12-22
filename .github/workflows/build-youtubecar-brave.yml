@@ -1,0 +1,204 @@
+name: Build YouTubeCar v18 - Brave Adblock
+
+on:
+  push:
+    branches: [feature/youtubecar-brave-adblock]
+    paths:
+      - ".github/workflows/build-youtubecar-brave.yml"
+      - "brave-adblock-host/**"
+      - "scripts/download-brave-filterlists.py"
+      - "scripts/patch-youtubecar-brave-adblock.py"
+      - "scripts/merge-brave-payload-dex.py"
+      - "scripts/patch-youtubecar-v17-personal.py"
+      - "assets/donate-avatar.jpg"
+      - "YoutubeCar-v17 (1).apk"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout isolated Brave experiment branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/youtubecar-brave-adblock
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.1"
+      - name: Ensure Android 37 platform is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-37"
+      - name: Download Brave default and Vietnamese filter lists
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets/adblock
+          python3 scripts/download-brave-filterlists.py \
+            assets/adblock/filter-list.txt \
+            assets/adblock/FILTER_SOURCES.txt
+          test -s assets/adblock/filter-list.sha256
+          cp assets/adblock/filter-list.txt \
+            brave-adblock-host/app/src/main/assets/adblock-filter-list.txt
+          mkdir -p brave-adblock-host/app/src/main/assets/adblock
+          cp assets/adblock/filter-list.txt \
+            brave-adblock-host/app/src/main/assets/adblock/filter-list.txt
+          cp assets/adblock/filter-list.sha256 \
+            brave-adblock-host/app/src/main/assets/adblock/filter-list.sha256
+          cp assets/adblock/FILTER_SOURCES.txt \
+            brave-adblock-host/app/src/main/assets/adblock/FILTER_SOURCES.txt
+      - name: Build Brave adblock-rust Android payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -p brave-adblock-host --no-daemon --stacktrace :app:assembleDebug
+          test -s brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p dist/payload
+          unzip -q brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk -d dist/payload
+          test -s dist/payload/assets/adblock/resources.json
+          test -s dist/payload/lib/arm64-v8a/libadblock_ffi.so
+          test -s dist/payload/lib/armeabi-v7a/libadblock_ffi.so
+          echo "BRAVE_PAYLOAD_BUILD_OK"
+      - name: Install Apktool and decode original YouTubeCar v17
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "YoutubeCar-v17 (1).apk"
+          test -s assets/donate-avatar.jpg
+          curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
+          chmod +x /usr/local/bin/apktool
+          apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
+          mkdir -p dist
+          sha256sum "YoutubeCar-v17 (1).apk" assets/donate-avatar.jpg > dist/SOURCE_SHA256SUMS.txt
+      - name: Preserve the existing v17 UI changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet Pillow
+          python3 scripts/patch-youtubecar-v17-personal.py decoded assets/donate-avatar.jpg
+          echo "ORIGINAL_WAZE_AND_MEDIA_INTEGRATIONS_PRESERVED"
+      - name: Replace Auto Skip Ads with Brave engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/patch-youtubecar-brave-adblock.py \
+            decoded dist/payload assets/adblock
+          echo "BRAVE_WEBVIEW_HOOKS_PATCHED"
+      - name: Rebuild and merge Brave classes into YouTubeCar
+        shell: bash
+        run: |
+          set -euo pipefail
+          apktool b decoded -o dist/apktool-unsigned.apk
+          python3 scripts/merge-brave-payload-dex.py \
+            dist/apktool-unsigned.apk \
+            brave-adblock-host/app/build/outputs/apk/debug/app-debug.apk \
+            dist/merged-unsigned.apk
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BT/aapt" dump badging dist/merged-unsigned.apk > dist/APK_BADGING.txt
+          grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
+          grep -F "versionCode='18'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.2'" dist/APK_BADGING.txt
+          grep -F "sdkVersion:'26'" dist/APK_BADGING.txt
+          unzip -l dist/merged-unsigned.apk | grep -F "lib/arm64-v8a/libadblock_ffi.so"
+          unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
+          echo "APK_REBUILD_AND_STATIC_CHECKS_OK"
+      - name: Reuse the existing YouTubeCar signing key
+        shell: bash
+        env:
+          YT_CAR_SIGNING_BUNDLE_B64: ${{ secrets.YT_CAR_SIGNING_BUNDLE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${YT_CAR_SIGNING_BUNDLE_B64:-}" ]]; then
+            echo "::error::Missing YT_CAR_SIGNING_BUNDLE_B64 Actions secret."
+            exit 1
+          fi
+          SIGN_DIR="$HOME/.android/youtubecar"
+          mkdir -p "$SIGN_DIR"
+          chmod 700 "$SIGN_DIR"
+          printf '%s' "$YT_CAR_SIGNING_BUNDLE_B64" | base64 --decode | tar -xz -C "$SIGN_DIR"
+          source "$SIGN_DIR/signing.properties"
+          for v in YT_CAR_SIGNING_STORE_PASSWORD YT_CAR_SIGNING_KEY_ALIAS YT_CAR_SIGNING_KEY_PASSWORD; do
+            if [[ -z "${!v:-}" ]]; then echo "::error::Missing $v in signing bundle"; exit 1; fi
+          done
+          echo "::add-mask::$YT_CAR_SIGNING_STORE_PASSWORD"
+          echo "::add-mask::$YT_CAR_SIGNING_KEY_PASSWORD"
+          {
+            echo "YT_CAR_SIGNING_STORE_PASSWORD=$YT_CAR_SIGNING_STORE_PASSWORD"
+            echo "YT_CAR_SIGNING_KEY_ALIAS=$YT_CAR_SIGNING_KEY_ALIAS"
+            echo "YT_CAR_SIGNING_KEY_PASSWORD=$YT_CAR_SIGNING_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          keytool -list -keystore "$SIGN_DIR/youtubecar-release.jks" \
+            -storepass "$YT_CAR_SIGNING_STORE_PASSWORD" \
+            -alias "$YT_CAR_SIGNING_KEY_ALIAS" >/dev/null
+          echo "SIGNING_KEY_REUSED"
+      - name: Align and sign experimental APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          SIGN_DIR="$HOME/.android/youtubecar"
+          source "$SIGN_DIR/signing.properties"
+          "$BT/zipalign" -P 16 -f 4 dist/merged-unsigned.apk dist/aligned.apk
+          "$BT/apksigner" sign \
+            --ks "$SIGN_DIR/youtubecar-release.jks" \
+            --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
+            --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
+            --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
+            --out dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs \
+            dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk > dist/SHA256SUMS.txt
+          cat > dist/INSTALL_NOTE.txt <<'EOF'
+          Source: YoutubeCar-v17 (1).apk
+          Package: com.ltdat.ytcar
+          Version: 0.1.2 / versionCode 18
+          Change: replaced legacy Auto Skip Ads and its small hard-coded Google-domain blocker with Brave adblock-rust 0.13.x through an Android JNI wrapper.
+          Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
+          Filter lists: Brave Default Adblock Filters plus the Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
+          Minimum Android version: 8.0 (API 26), required by the JNI wrapper. Existing Android 16 phone is supported.
+          Installation: signed with the existing YTCar signing key; install as an update without uninstalling the previous personal build.
+          Test note: network blocking and cosmetic filtering are integrated; YouTube in-stream ad removal still requires real-device verification because YouTube changes ad delivery frequently.
+          EOF
+          echo "APK_SIGNED_AND_VERIFIED"
+      - name: Commit APK to the experimental branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk ./YoutubeCar-v18-Brave-Adblock-Experimental.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add YoutubeCar-v18-Brave-Adblock-Experimental.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "Build YouTubeCar v18 Brave Adblock experimental APK"
+            git push origin HEAD:feature/youtubecar-brave-adblock
+          fi
+      - name: Upload signed APK and diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoutubeCar-v18-Brave-Adblock-Experimental
+          path: |
+            dist/YoutubeCar-v18-Brave-Adblock-Experimental.apk
+            dist/INSTALL_NOTE.txt
+            dist/SHA256SUMS.txt
+            dist/SOURCE_SHA256SUMS.txt
+            dist/SIGNING_CERTIFICATE.txt
+            dist/APK_BADGING.txt
+            assets/adblock/FILTER_SOURCES.txt
+          if-no-files-found: error
+          retention-days: 30
