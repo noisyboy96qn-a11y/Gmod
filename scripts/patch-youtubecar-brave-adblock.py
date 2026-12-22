@@ -128,13 +128,25 @@ def patch_browser_client(root: Path) -> None:
 
     start, end = method_bounds(lines, "onPageFinished(Landroid/webkit/WebView;Ljava/lang/String;)V")
     block = lines[start:end + 1]
-    labels = [i for i, line in enumerate(block) if line.strip() == ":cond_5"]
-    if len(labels) != 1:
-        fail(f"onPageFinished exit label :cond_5 expected once; found {len(labels)}")
     if any("BraveAdblockBridge;->injectCosmetics" in line for line in block):
         fail("cosmetic injection hook already exists")
+
+    # Run the hook at method entry, while p1/p2 still hold the original
+    # WebView/URL arguments. Inserting at a late exit label can encounter
+    # registers already reused as constants on some paths, causing ART
+    # VerifyError (for example, PositiveByteConstant where WebView is expected).
+    first_instruction = next(
+        (
+            i for i, line in enumerate(block[1:], start=1)
+            if line.strip()
+            and not line.strip().startswith((".", ":", "#"))
+        ),
+        None,
+    )
+    if first_instruction is None:
+        fail("onPageFinished has no executable instruction")
     block.insert(
-        labels[0],
+        first_instruction,
         f"    invoke-static {{p1, p2}}, {BRIDGE}->injectCosmetics(Landroid/webkit/WebView;Ljava/lang/String;)V",
     )
     lines[start:end + 1] = block
