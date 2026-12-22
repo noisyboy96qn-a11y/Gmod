@@ -205,6 +205,9 @@ public final class BraveAdblockBridge {
             // lists can classify googlevideo playback segments as ad-like media;
             // blocking one segment stalls the player indefinitely. The legacy
             // in-player Skip Ads routine remains responsible for in-stream ads.
+            // Keep ordinary YouTube media on the zero-overhead path, but do not
+            // automatically exempt media URLs that explicitly identify themselves
+            // as ad delivery. Those requests must pass through Brave's network rules.
             if (isFastPathYoutubeInfrastructure(uri)) {
                 FAST_ALLOWED.incrementAndGet();
                 return null;
@@ -447,10 +450,10 @@ public final class BraveAdblockBridge {
     private static boolean isFastPathYoutubeInfrastructure(Uri uri) {
         String host = uri.getHost();
         if (host(host, "googlevideo.com")) {
-            // Let ad-init XHRs such as /initplayback?...&oad= reach Brave's
-            // network rules. Only actual /videoplayback media segments bypass
-            // network checks; blocking those indiscriminately can stall video.
-            return "/videoplayback".equals(uri.getPath());
+            // /initplayback and explicitly tagged ad media remain filterable.
+            // Normal video/audio segments retain the fast path to avoid stalls.
+            return "/videoplayback".equals(uri.getPath())
+                    && !hasExplicitAdMediaMarker(uri);
         }
 
         String path = uri.getPath();
@@ -487,6 +490,33 @@ public final class BraveAdblockBridge {
                 || path.startsWith("/youtubei/v1/browse")
                 || path.startsWith("/s/player/")
                 || path.startsWith("/s/desktop/");
+    }
+
+    /**
+     * Conservative signal only: inspect explicit ad-delivery query markers.
+     * Do not infer ad status from generic media parameters (mime, source,
+     * itag, cpn, id, or playback timing), which also occur on normal videos.
+     */
+    private static boolean hasExplicitAdMediaMarker(Uri uri) {
+        String[] keys = new String[] {
+                "oad", "adformat", "ad_format", "adtag", "ad_tag",
+                "adunit", "ad_unit", "adslot", "ad_slot", "adurl",
+                "ad_url", "adid", "ad_id", "ad_type", "is_ad", "isad",
+                "ad_session", "ad_session_id"
+        };
+        for (String key : keys) {
+            String value = uri.getQueryParameter(key);
+            if (value != null && !value.isEmpty()
+                    && !"0".equals(value)
+                    && !"false".equalsIgnoreCase(value)
+                    && !"none".equalsIgnoreCase(value)) {
+                Log.d(TAG, "BRAVE_AD_MEDIA_CANDIDATE marker=" + key);
+                return true;
+            }
+        }
+        String source = uri.getQueryParameter("source");
+        return source != null && ("ad".equalsIgnoreCase(source)
+                || "ads".equalsIgnoreCase(source));
     }
 
     private static boolean youtube(String host) {
