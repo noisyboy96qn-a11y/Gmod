@@ -34,7 +34,7 @@ public final class BraveAdblockBridge {
     private static final String TAG = "YTCarBraveAdblock";
     private static final Object LOCK = new Object();
     private static final long INIT_RETRY_MS = 30_000L;
-    private static final long REQUEST_INIT_WAIT_MS = 150L;
+    private static final long REQUEST_INIT_WAIT_MS = 0L;
     private static final ExecutorService INIT = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "YTCar-BraveInit");
         t.setDaemon(true);
@@ -46,6 +46,7 @@ public final class BraveAdblockBridge {
     private static final AtomicLong CHECKED = new AtomicLong();
     private static final AtomicLong BLOCKED = new AtomicLong();
     private static final AtomicLong FAILED_OPEN = new AtomicLong();
+    private static final AtomicLong FAST_ALLOWED = new AtomicLong();
     private static final Map<String, AdblockEngine.Decision> DECISION_CACHE =
             Collections.synchronizedMap(new LinkedHashMap<String, AdblockEngine.Decision>(256, 0.75f, true) {
                 @Override
@@ -172,7 +173,10 @@ public final class BraveAdblockBridge {
             // lists can classify googlevideo playback segments as ad-like media;
             // blocking one segment stalls the player indefinitely. The legacy
             // in-player Skip Ads routine remains responsible for in-stream ads.
-            if (host(uri.getHost(), "googlevideo.com")) return null;
+            if (isFastPathYoutubeInfrastructure(uri)) {
+                FAST_ALLOWED.incrementAndGet();
+                return null;
+            }
 
             // No WebView methods are called here: Android invokes this callback
             // on a thread other than the UI thread.
@@ -220,7 +224,13 @@ public final class BraveAdblockBridge {
                 decision = DECISION_CACHE.get(cacheKey);
             }
             if (decision == null) {
+                long checkStartedNs = SystemClock.elapsedRealtimeNanos();
                 decision = active.check(url, source, type);
+                long checkMs = (SystemClock.elapsedRealtimeNanos() - checkStartedNs) / 1_000_000L;
+                if (checkMs >= 12L) {
+                    Log.w(TAG, "SLOW_FILTER_CHECK ms=" + checkMs
+                            + " host=" + uri.getHost() + " type=" + type);
+                }
                 synchronized (DECISION_CACHE) {
                     DECISION_CACHE.put(cacheKey, decision);
                 }
@@ -319,6 +329,36 @@ public final class BraveAdblockBridge {
         } catch (Throwable error) {
             Log.w(TAG, "Cosmetic injection failed open", error);
         }
+    }
+
+    private static boolean isFastPathYoutubeInfrastructure(Uri uri) {
+        String host = uri.getHost();
+        if (host(host, "googlevideo.com")
+                || host(host, "ytimg.com")
+                || host(host, "youtubei.googleapis.com")) {
+            return true;
+        }
+        if (!host(host, "youtube.com")) return false;
+
+        String path = uri.getPath();
+        if (path == null) return false;
+
+        // Keep YouTube ad and measurement endpoints under Brave filtering.
+        if (path.startsWith("/pagead/")
+                || path.startsWith("/ptracking")
+                || path.startsWith("/api/stats/ads")
+                || path.startsWith("/api/stats/qoe")
+                || path.startsWith("/get_midroll_info")) {
+            return false;
+        }
+
+        // Fast-path only the player and watch-data endpoints; third-party
+        // ad networks and YouTube's known ad endpoints still go through rules.
+        return path.startsWith("/youtubei/v1/player")
+                || path.startsWith("/youtubei/v1/next")
+                || path.startsWith("/youtubei/v1/browse")
+                || path.startsWith("/s/player/")
+                || path.startsWith("/s/desktop/");
     }
 
     private static boolean youtube(String host) {

@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "22")
-    manifest.set(ANDROID + "versionName", "0.1.6")
+    manifest.set(ANDROID + "versionCode", "23")
+    manifest.set(ANDROID + "versionName", "0.1.7")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -208,13 +208,13 @@ def patch_player_bridge(root: Path) -> None:
       var video = player ? player.querySelector('video') : null;
       if (video !== watchedVideo) {
         if (watchedVideo) {
-          ['play', 'playing', 'timeupdate', 'loadedmetadata', 'durationchange'].forEach(function (name) {
+          ['play', 'playing', 'loadedmetadata', 'durationchange'].forEach(function (name) {
             watchedVideo.removeEventListener(name, scheduleAdCheck);
           });
         }
         watchedVideo = video;
         if (watchedVideo) {
-          ['play', 'playing', 'timeupdate', 'loadedmetadata', 'durationchange'].forEach(function (name) {
+          ['play', 'playing', 'loadedmetadata', 'durationchange'].forEach(function (name) {
             watchedVideo.addEventListener(name, scheduleAdCheck, {passive: true});
           });
         }
@@ -222,7 +222,6 @@ def patch_player_bridge(root: Path) -> None:
     }
 
     window.__YTCarScheduleEnhancements = schedulePageEnhancements;
-    window.__YTCarScheduleAdCheck = scheduleAdCheck;
 
     ['yt-navigate-finish', 'yt-page-data-updated', 'popstate'].forEach(function (name) {
       window.addEventListener(name, schedulePageEnhancements, true);
@@ -238,7 +237,6 @@ def patch_player_bridge(root: Path) -> None:
     new_observer = r'''  new MutationObserver(function () {
     scheduleScan();
     if (window.__YTCarScheduleEnhancements) window.__YTCarScheduleEnhancements();
-    if (window.__YTCarScheduleAdCheck) window.__YTCarScheduleAdCheck();
   }).observe(document.documentElement, {childList: true, subtree: true});
 '''
     script = replace_exact(script, old_observer, new_observer, "route mutations to the enhancement scheduler")
@@ -423,7 +421,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.6; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven")
+    print("PATCH_OK: package preserved; version 0.1.7; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven with no document-wide duplicate ad scan")
 
 
 if __name__ == "__main__":
