@@ -96,26 +96,33 @@ def patch_bookmark_store(decoded: Path) -> None:
 
 
 def patch_favicon_loader(decoded: Path) -> None:
-    candidates = list(decoded.glob("smali*/com/otonoj1301/ytcar/ui/BookmarkFaviconLoader.smali"))
+    # Locate the class by its actual filename across every decoded DEX tree.
+    candidates = [p for p in decoded.rglob("*.smali") if p.name == "BookmarkFaviconLoader.smali"]
     if len(candidates) != 1:
-        die(f"expected one BookmarkFaviconLoader.smali, found {len(candidates)}")
+        die(f"expected one BookmarkFaviconLoader.smali, found {[str(p) for p in candidates]}")
     path = candidates[0]
     text = read(path)
-    signature = ".method public load(Ljava/lang/String;Landroid/widget/ImageView;)V"
+    headers = [
+        line.strip() for line in text.splitlines()
+        if line.startswith(".method") and "load(" in line and "ImageView;" in line
+    ]
+    if len(headers) != 1:
+        die(f"expected one ImageView load method in {path}, found {headers}")
+    signature = headers[0]
     method_start = text.find(signature)
     if method_start < 0:
-        die("BookmarkFaviconLoader.load method not found")
+        die("BookmarkFaviconLoader.load method header could not be located")
     method_end = text.find(".end method", method_start)
     if method_end < 0:
         die("BookmarkFaviconLoader.load end marker not found")
     block = text[method_start:method_end + len(".end method")]
-    if "bookmark_youtube_music" in block or "bookmark_google" in block: 
+    if "bookmark_youtube_music" in block or "bookmark_google" in block:
         print("PATCH_SKIP: custom bookmark favicon routing already present")
         return
     block2, count = re.subn(r"(?m)^    \.locals 2$", "    .locals 4", block, count=1)
     if count != 1:
-        die("favicon loader local register declaration changed")
-    marker = "    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V\n"
+        die(f"favicon loader local register declaration changed: {path}")
+    marker = "    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V\\n"
     if block2.count(marker) != 1:
         die("favicon loader tag insertion point changed")
     code = '''    invoke-virtual {p2, p1}, Landroid/widget/ImageView;->setTag(Ljava/lang/Object;)V
