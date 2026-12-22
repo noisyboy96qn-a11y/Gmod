@@ -203,7 +203,7 @@ jobs:
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/youtube-document-start.js"
           grep -F "BraveAdblockBridge;->documentStartScript" decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali
-          if grep -Eq "ytp-ad-skip-button|ytp-skip-ad-button|wasAdMuted" decoded/assets/player-bridge.js; then
+          if grep -Eq "ytp-ad-skip-button|ytp-ad-skip-button-modern|ytp-skip-ad-button|lastSkipClickAt|lastSeekAdKey" decoded/assets/player-bridge.js; then
             echo "::error::Skip Ads code remains in the Brave-only experiment"
             exit 1
           fi
