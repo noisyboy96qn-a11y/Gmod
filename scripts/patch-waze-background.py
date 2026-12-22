@@ -165,4 +165,4 @@ if "WazeBackgroundManager;->onApiConnected" not in connection_smali_path.read_te
     raise SystemExit("Existing Data API Binder connection was not hooked")
 if "WazeBackgroundManager;->onApiDisconnected" not in client_smali_path.read_text(encoding="utf-8"):
     raise SystemExit("Waze Data API disconnect was not hooked")
-print("WAZE_BACKGROUND_EXISTING_BINDER_PATCH_OK")
+print("WAZE_BACKGROUND_EXISTING_BINDER_PATCH_OK: same Binder, no second binding")
