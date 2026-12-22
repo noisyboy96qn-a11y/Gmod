@@ -47,6 +47,9 @@ def patch_bookmark_store(decoded: Path) -> None:
     signature = ".method public load(Ljava/lang/String;Landroid/widget/ImageView;)V"
     method_start = text.find(signature)
     if method_start < 0:
+        headers = [line.strip() for line in text.splitlines() if line.startswith(".method") and "load" in line.lower()]
+        print("DEBUG BookmarkFaviconLoader methods:", headers)
+        print("DEBUG target descriptor present:", "Landroid/widget/ImageView;" in text)
         die("BookmarkFaviconLoader.load method not found")
     method_end = text.find(".end method", method_start)
     if method_end < 0:
