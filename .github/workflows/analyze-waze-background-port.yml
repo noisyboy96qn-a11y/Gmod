@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for CLASS in org.ungoogled.car.CarWazeSession org.ungoogled.car.WazeModClient org.ungoogled.ui.CustomizationActivity; do
+          for CLASS in org.ungoogled.car.CarWazeSession org.ungoogled.car.WazeModClient org.ungoogled.car.PhoneSpeedLimit org.ungoogled.car.WazeModSource org.ungoogled.ui.CustomizationActivity; do
             OUT="work/classes/${CLASS##*.}.java"
             timeout 180 "$JADX" --single-class "$CLASS" --single-class-output "$OUT" --no-res work/GoogleMapsClone.apk > "work/classes/${CLASS##*.}.log" 2>&1 || true
           done
