@@ -40,7 +40,7 @@ jobs:
       - name: Add dedicated ACTION_SEND receiver
         run: python3 scripts/patch-maps-share-intent.py
 
-      - name: Compile share receiver and merge DEX
+      - name: Compile share receiver DEX
         shell: bash
         run: |
           set -euo pipefail
@@ -53,23 +53,7 @@ jobs:
           "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 \
             --output build/dex build/classes/com/google/android/maps/ShareLinkActivity.class
           test -s build/dex/classes.dex
-          cp build/dex/classes.dex build/classes16.dex
-          python3 - <<'PY'
-          from pathlib import Path
-          import zipfile
-          apk = Path("dist/unsigned.apk")
-          dex = Path("build/classes16.dex")
-          if not apk.is_file():
-              raise SystemExit("Rebuilt base APK is missing.")
-          with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as z:
-              if "classes16.dex" in z.namelist():
-                  raise SystemExit("classes16.dex already exists; refusing duplicate DEX injection.")
-              z.write(dex, "classes16.dex")
-          with zipfile.ZipFile(apk, "r") as z:
-              if "classes16.dex" not in z.namelist():
-                  raise SystemExit("Share receiver DEX was not added to APK.")
-          print("DEX_MERGE_OK: classes16.dex contains ShareLinkActivity.")
-          PY
+          echo "SHARE_RECEIVER_DEX_COMPILED_OK"
 
       - name: Rebuild, align, sign and verify
         shell: bash
