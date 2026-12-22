@@ -105,6 +105,46 @@ jobs:
           zip -qr inspection-files.zip inspection
           sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.webp > inspection-sha256.txt
 
+      - name: Collect exact Waze bytecode dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+                    from pathlib import Path
+          import re, shutil
+          
+          root = Path("decoded")
+          dest = Path("smali-evidence")
+          if dest.exists():
+              shutil.rmtree(dest)
+          dest.mkdir(parents=True)
+          smali_roots = sorted(root.glob("smali*"))
+          hits = []
+          classes = []
+          for smali_root in smali_roots:
+              for p in smali_root.rglob("*.smali"):
+                  try:
+                      data = p.read_text(errors="replace")
+                  except OSError:
+                      continue
+                  rel = p.relative_to(smali_root)
+                  low = data.lower()
+                  is_main = p.name.startswith("MainActivity")
+                  is_waze_pkg = "/waze/" in ("/"+rel.as_posix().lower()) or "/com/wazemod/api/" in ("/"+rel.as_posix().lower())
+                  mentions = bool(re.search(r"waze|com/wazemod|com\\.wazemod", data, re.I))
+                  if is_waze_pkg or is_main or mentions:
+                      target = dest / smali_root.name / rel
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(p, target)
+                      hits.append((p, data, is_waze_pkg, is_main, mentions))
+                      match_count = len(re.findall(r"waze|com/wazemod|com\\.wazemod", data, re.I))
+                      classes.append(f"{p.relative_to(root)} | waze_pkg={is_waze_pkg} | main_activity={is_main} | references={match_count}")
+          Path("waze-smali-index.txt").write_text("\\n".join(classes), encoding="utf-8")
+          print("SMALI_ROOTS:", ", ".join(p.name for p in smali_roots))
+          print("COPIED_CLASSES:", len(hits))
+          print("\\n".join(classes))
+          
+          zip -qr waze-smali-evidence.zip smali-evidence waze-smali-index.txt
+
       - name: Upload inspection report for precise patching
         uses: actions/upload-artifact@v4
         with:
