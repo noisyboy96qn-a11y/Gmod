@@ -14,7 +14,8 @@ import android.os.SystemClock;
 import android.util.Log;
 
 /**
- * Always-on Waze Mod background session, attached to YouTubeCar's existing
+ * Always-on Waze Mod background session. There are intentionally no user controls.
+ * Attached to YouTubeCar's existing
  * Data API Binder so alert data and background startup use the same connection.
  */
 public final class WazeBackgroundManager {
