@@ -112,7 +112,7 @@ jobs:
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source APK: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; upscaled the Donate portrait 3x with edge sharpening; hid the unused bookmark “Chưa chọn ảnh” side panel and expanded the bookmark grid to full width.
+          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; upscaled the Donate portrait 4x with stronger edge sharpening; hid the unused bookmark “Chưa chọn ảnh” side panel and expanded the bookmark grid to full width.
           Preserved: YouTube playback, Android Auto player, existing “Lưu trang này” bookmark action, saved bookmarks, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow.
           Installation: the existing signing key is reused, so install as an update without uninstalling the current app. Existing app data and bookmarks should remain intact.
           Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
