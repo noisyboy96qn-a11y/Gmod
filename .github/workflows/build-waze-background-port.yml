@@ -42,7 +42,7 @@ jobs:
           python3 scripts/patch-waze-background.py decoded
           echo "BASE_APK=$BASE_APK"
 
-      - name: Compile background session manager and settings
+      - name: Compile always-on background session manager
         shell: bash
         run: |
           set -euo pipefail
@@ -93,7 +93,7 @@ jobs:
           cp work/dex/classes.dex "work/inject/$DEX_NAME"
           (cd work/inject && zip -q "$GITHUB_WORKSPACE/dist/unsigned.apk" "$DEX_NAME")
           "$BT/aapt" dump badging dist/unsigned.apk | head -n 3
-          "$BT/aapt" dump xmltree dist/unsigned.apk AndroidManifest.xml | grep -E 'com.waze|com.chisadin|BACKGROUND_SESSION' | head -n 30
+          "$BT/aapt" dump xmltree dist/unsigned.apk AndroidManifest.xml | grep -E 'com.waze|com.chisadin' | head -n 30
           "$BT/zipalign" -f 4 dist/unsigned.apk dist/aligned.apk
           keytool -genkeypair -v \
             -keystore "$HOME/.android/ytcar-waze-background-test.keystore" \
@@ -104,9 +104,9 @@ jobs:
             --ks "$HOME/.android/ytcar-waze-background-test.keystore" \
             --ks-key-alias ytcar-waze-background \
             --ks-pass pass:android --key-pass pass:android \
-            --out dist/YoutubeCar-v17-WazeBackground-Auto-Auto.apk dist/aligned.apk
-          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-WazeBackground.apk
-          sha256sum dist/YoutubeCar-v17-WazeBackground.apk | tee dist/SHA256SUMS.txt
+            --out dist/YoutubeCar-v17-WazeBackground-Auto.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/YoutubeCar-v17-WazeBackground-Auto.apk
+          sha256sum dist/YoutubeCar-v17-WazeBackground-Auto.apk | tee dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           YouTubeCar v17 - Waze Mod background-session test build
 
@@ -120,14 +120,14 @@ jobs:
           Install note:
           This CI build is signed with a temporary test certificate because the original APK signing key is not present in this repository. Android will not install it as an update over the original signed APK. To test, uninstall the existing YouTubeCar first; doing so may erase its app data. Back up any local app settings/data before uninstalling.
           EOF
-          ls -lh dist/YoutubeCar-v17-WazeBackground.apk
+          ls -lh dist/YoutubeCar-v17-WazeBackground-Auto.apk
 
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
           name: YoutubeCar-v17-WazeBackground
           path: |
-            dist/YoutubeCar-v17-WazeBackground.apk
+            dist/YoutubeCar-v17-WazeBackground-Auto.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
           if-no-files-found: error
