@@ -24,10 +24,23 @@ def remove_methods(path, headers=(), bodies=()):
         while j<len(a) and a[j]!=".end method": j+=1
         if j==len(a): die(f"{path}: unterminated method")
         block="\n".join(a[i:j+1])
-        if any(t in a[i] for t in headers) or any(t in block for t in bodies): n+=1
+        if re.search(r"waze|com/wazemod", block, re.I): n+=1
         else: out.extend(a[i:j+1])
         i=j+1
     wr(path,"\n".join(out)+"\n"); return n
+def remove_method_blocks_containing(path, tokens):
+    a=rd(path).splitlines(); out=[]; i=0; n=0
+    while i<len(a):
+        if not a[i].startswith(".method "): out.append(a[i]); i+=1; continue
+        j=i+1
+        while j<len(a) and a[j]!=".end method": j+=1
+        if j==len(a): die(f"{path}: unterminated method")
+        block="\n".join(a[i:j+1])
+        if any(token in block for token in tokens): n+=1
+        else: out.extend(a[i:j+1])
+        i=j+1
+    wr(path,"\n".join(out)+"\n"); return n
+
 def remove_lines(path, tokens):
     a=rd(path).splitlines()
     wr(path,"\n".join(x for x in a if not any(t in x for t in tokens))+"\n")
@@ -35,12 +48,11 @@ def patch_main(d):
     p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/MainActivity.smali")),None)
     if p is None: die("MainActivity.smali missing")
     cut(p,"<init>()V","    .line 121","    .line 134")
-    cut(p,"onCreate(Landroid/os/Bundle;)V","    .line 234","    .line 267")
-    cut(p,"onDestroy()V","->wazeSettingsPreview:","    invoke-super {p0}, Landroidx/appcompat/app/AppCompatActivity;->onDestroy()V")
+    cut(p,"onCreate(Landroid/os/Bundle;)V","    .line 234","    .line 268")
+    cut(p,"onDestroy()V","    .line 1329","    .line 1330")
     remove_lines(p,("->updateWazeSettings()V","pendingWazeHost:","wazeAccessLauncher:","wazeSettingsPreview:"))
-    names=("connectWazeMod","requestWazeAccess","toggleWazeModConnection","updateWazeDisplaySelection","updateWazeSettings","wazeDisplayType","wazeDisplayTypeId","wazeHostLabel","lambda$new$0","lambda$new$1","lambda$onCreate$20","lambda$onCreate$21","lambda$connectWazeMod","lambda$toggleWazeModConnection","lambda$updateWazeSettings")
-    refs=("->lambda$connectWazeMod","->wazeHostLabel","->lambda$new$0","->lambda$new$1","->lambda$onCreate$20","->lambda$onCreate$21","->lambda$toggleWazeModConnection","->lambda$updateWazeSettings")
-    remove_methods(p,headers=names,bodies=refs)
+    remove_methods(p)
+    remove_method_blocks_containing(p,("->lambda$onCreate$20(","->lambda$onCreate$21(","$r8$lambda$dri7UDGt8pR150gZUeIM0lwXMSY","$r8$lambda$xtWUwaqrK2aYJsSxdrmVnHEGt1U","$r8$lambda$VM6Tdx1lbbwQ-9sAQOKy0LdjXX8"))
 def patch_player(d):
     p=next(iter(d.glob("smali*/com/otonoj1301/ytcar/ui/PlayerScreen.smali")),None)
     if p is None: die("PlayerScreen.smali missing")
@@ -48,7 +60,7 @@ def patch_player(d):
     cut(p,"compact(Z)V","    .line 865","    .line 866")
     cut(p,"showFullViewPlayback(Z)V","    .line 808","    .line 809")
     cut(p,"destroy()V","    .line 1215","    .line 1217")
-    remove_methods(p,headers=("lambda$new$4",),bodies=("->lambda$new$4",))
+    remove_methods(p)
     remove_lines(p,("wazeBubble:","wazeClient:"))
 def patch_manifest(d):
     p=d/"AndroidManifest.xml"; s=rd(p)
@@ -77,7 +89,7 @@ def remove_bytecode(d):
         for folder in (root/"com/otonoj1301/ytcar/waze",root/"com/wazemod/api"):
             if folder.exists(): shutil.rmtree(folder); n+=1
         for p in list(root.rglob("*.smali")):
-            if p.name=="MainActivity$3.smali" or p.name in ("PlayerScreen$$ExternalSyntheticLambda7.smali","PlayerScreen$$ExternalSyntheticLambda8.smali"):
+            if p.name in ("MainActivity$3.smali","MainActivity$ExternalSyntheticLambda21.smali","MainActivity$ExternalSyntheticLambda23.smali","MainActivity$ExternalSyntheticLambda36.smali","MainActivity$ExternalSyntheticLambda67.smali","PlayerScreen$ExternalSyntheticLambda7.smali","PlayerScreen$ExternalSyntheticLambda8.smali"):
                 p.unlink(); n+=1; continue
             s=rd(p)
             if p.name.startswith("R$"):
