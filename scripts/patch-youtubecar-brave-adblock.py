@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "21")
-    manifest.set(ANDROID + "versionName", "0.1.5")
+    manifest.set(ANDROID + "versionCode", "22")
+    manifest.set(ANDROID + "versionName", "0.1.6")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -82,6 +82,171 @@ def patch_player_bridge(root: Path) -> None:
     for token in required_fallback_tokens:
         if token not in script:
             fail(f"legacy Skip Ads fallback not found; missing: {token}")
+
+    # Replace the 250 ms full-page polling loop with player and navigation events.
+    old_ad_state = r'''    var wasAdMuted = false;
+'''
+    new_ad_state = r'''    var wasAdMuted = false;
+    var lastSkipClickAt = 0;
+    var lastSeekAdKey = '';
+'''
+    script = replace_exact(script, old_ad_state, new_ad_state, "Auto Skip Ads event state")
+
+    old_ad_handler = r'''      var v = document.querySelector('video');
+      if (isAd) {
+        var skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+        for (var i = 0; i < skipBtns.length; i++) {
+          try { skipBtns[i].click(); } catch (e) {}
+        }
+        if (v) {
+          if (!v.muted) {
+            v.muted = true;
+            wasAdMuted = true;
+          }
+          if (Number.isFinite(v.duration) && v.duration > 0.5 && v.readyState >= 2 && v.currentTime < v.duration - 0.2) {
+            try { v.currentTime = v.duration - 0.1; } catch (e) {}
+          }
+        }
+      } else if (wasAdMuted && v) {
+        v.muted = false;
+        wasAdMuted = false;
+        if (v.paused && !background) {
+          try { v.play(); } catch (e) {}
+        }
+      }
+'''
+    new_ad_handler = r'''      var v = player ? player.querySelector('video') : null;
+      if (isAd) {
+        var skipBtn = player.querySelector('.ytp-ad-skip-button:not([disabled]), .ytp-ad-skip-button-modern:not([disabled]), .ytp-skip-ad-button:not([disabled]), button[class*="skip"]:not([disabled])');
+        if (skipBtn && Date.now() - lastSkipClickAt > 700) {
+          lastSkipClickAt = Date.now();
+          try { skipBtn.click(); } catch (e) {}
+        }
+        if (v) {
+          if (!v.muted) {
+            v.muted = true;
+            wasAdMuted = true;
+          }
+          var adSeekKey = (v.currentSrc || '') + '|' + String(v.duration);
+          if (Number.isFinite(v.duration) && v.duration > 0.5 && v.readyState >= 2 && v.currentTime < v.duration - 0.2 && lastSeekAdKey !== adSeekKey) {
+            try { v.currentTime = v.duration - 0.1; lastSeekAdKey = adSeekKey; } catch (e) {}
+          }
+        }
+      } else {
+        lastSeekAdKey = '';
+        if (wasAdMuted && v) {
+          v.muted = false;
+          wasAdMuted = false;
+          if (v.paused && !background) {
+            try { v.play(); } catch (e) {}
+          }
+        }
+      }
+'''
+    script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
+
+    old_interval = r'''    setInterval(function () {
+      hideOpenAppButtons();
+      handleYoutubeAds();
+      handleAutoUnmute();
+      handleDisableCaptions();
+      handleVoiceSearchAutoPlay();
+      handleAutoFullscreen();
+    }, 250);
+'''
+    new_events = r'''    // General page cleanup runs only after actual DOM/navigation changes.
+    // Ad handling listens to the player and video events, not a 250 ms full-page poll.
+    var pagePassTimer = null;
+    var lastPagePassAt = 0;
+    var watchedPlayer = null;
+    var watchedVideo = null;
+    var adPlayerObserver = null;
+    var adCheckQueued = false;
+
+    function schedulePageEnhancements() {
+      if (pagePassTimer) return;
+      var delay = Math.max(0, 850 - (Date.now() - lastPagePassAt));
+      pagePassTimer = setTimeout(function () {
+        pagePassTimer = null;
+        lastPagePassAt = Date.now();
+        bindAdWatchers();
+        hideOpenAppButtons();
+        handleAutoUnmute();
+        handleDisableCaptions();
+        handleVoiceSearchAutoPlay();
+        handleAutoFullscreen();
+      }, delay);
+    }
+
+    function scheduleAdCheck() {
+      if (adCheckQueued) return;
+      adCheckQueued = true;
+      window.requestAnimationFrame(function () {
+        adCheckQueued = false;
+        bindAdWatchers();
+        handleYoutubeAds();
+      });
+    }
+
+    function bindAdWatchers() {
+      var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+      if (player !== watchedPlayer) {
+        if (adPlayerObserver) adPlayerObserver.disconnect();
+        adPlayerObserver = null;
+        watchedPlayer = player;
+        if (player && window.MutationObserver) {
+          adPlayerObserver = new MutationObserver(scheduleAdCheck);
+          adPlayerObserver.observe(player, {
+            attributes: true,
+            attributeFilter: ['class', 'aria-hidden', 'disabled'],
+            childList: true,
+            subtree: true
+          });
+        }
+      }
+
+      var video = player ? player.querySelector('video') : null;
+      if (video !== watchedVideo) {
+        if (watchedVideo) {
+          ['play', 'playing', 'timeupdate', 'loadedmetadata', 'durationchange'].forEach(function (name) {
+            watchedVideo.removeEventListener(name, scheduleAdCheck);
+          });
+        }
+        watchedVideo = video;
+        if (watchedVideo) {
+          ['play', 'playing', 'timeupdate', 'loadedmetadata', 'durationchange'].forEach(function (name) {
+            watchedVideo.addEventListener(name, scheduleAdCheck, {passive: true});
+          });
+        }
+      }
+    }
+
+    window.__YTCarScheduleEnhancements = schedulePageEnhancements;
+    window.__YTCarScheduleAdCheck = scheduleAdCheck;
+
+    ['yt-navigate-finish', 'yt-page-data-updated', 'popstate'].forEach(function (name) {
+      window.addEventListener(name, schedulePageEnhancements, true);
+    });
+
+    bindAdWatchers();
+    schedulePageEnhancements();
+'''
+    script = replace_exact(script, old_interval, new_events, "remove 250 ms full-page enhancement polling")
+
+    old_observer = r'''  new MutationObserver(scheduleScan).observe(document.documentElement, {childList: true, subtree: true});
+'''
+    new_observer = r'''  new MutationObserver(function () {
+    scheduleScan();
+    if (window.__YTCarScheduleEnhancements) window.__YTCarScheduleEnhancements();
+    if (window.__YTCarScheduleAdCheck) window.__YTCarScheduleAdCheck();
+  }).observe(document.documentElement, {childList: true, subtree: true});
+'''
+    script = replace_exact(script, old_observer, new_observer, "route mutations to the enhancement scheduler")
+    if "setInterval(function () {\n      hideOpenAppButtons();" in script:
+        fail("legacy 250 ms full-page enhancement loop remains")
+    for token in ("scheduleAdCheck", "MutationObserver", "handleYoutubeAds"):
+        if token not in script:
+            fail(f"event-driven optimization verification failed: {token}")
 
     script = replace_exact(
         script,
@@ -258,7 +423,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.5; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled")
+    print("PATCH_OK: package preserved; version 0.1.6; minSdk 26; minimal Java/JNI Brave payload integrated; page-start warm-up enabled; Auto Skip Ads and page cleanup are event-driven")
 
 
 if __name__ == "__main__":

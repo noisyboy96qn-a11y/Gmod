@@ -15,10 +15,13 @@ import org.mlm.adblock.AdblockEngine;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.File;
+import java.security.MessageDigest;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -31,7 +34,7 @@ public final class BraveAdblockBridge {
     private static final String TAG = "YTCarBraveAdblock";
     private static final Object LOCK = new Object();
     private static final long INIT_RETRY_MS = 30_000L;
-    private static final long REQUEST_INIT_WAIT_MS = 4_000L;
+    private static final long REQUEST_INIT_WAIT_MS = 150L;
     private static final ExecutorService INIT = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "YTCar-BraveInit");
         t.setDaemon(true);
@@ -43,6 +46,13 @@ public final class BraveAdblockBridge {
     private static final AtomicLong CHECKED = new AtomicLong();
     private static final AtomicLong BLOCKED = new AtomicLong();
     private static final AtomicLong FAILED_OPEN = new AtomicLong();
+    private static final Map<String, AdblockEngine.Decision> DECISION_CACHE =
+            Collections.synchronizedMap(new LinkedHashMap<String, AdblockEngine.Decision>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AdblockEngine.Decision> eldest) {
+                    return size() > 1024;
+                }
+            });
 
     private static volatile Context appContext;
     private static volatile AdblockEngine engine;
@@ -89,15 +99,38 @@ public final class BraveAdblockBridge {
                     AdblockEngine candidate = null;
                     try {
                         Log.i(TAG, "Brave initialization started");
-                        candidate = AdblockEngine.create();
-                        String rules = read(application, "adblock/filter-list.txt");
-                        if (rules.trim().isEmpty()) {
-                            throw new IllegalStateException("Brave filter list is empty");
+                        long initStarted = SystemClock.elapsedRealtime();
+                        String expectedHash = read(application, "adblock/filter-list.sha256").trim().toLowerCase(java.util.Locale.ROOT);
+                        if (!expectedHash.matches("[0-9a-f]{64}")) {
+                            throw new IllegalStateException("Brave filter-list SHA-256 asset is invalid");
                         }
-                        Log.i(TAG, "Filter list asset: " + rules.length()
-                                + " chars / " + countLines(rules) + " lines");
-                        if (!candidate.loadFilterList(rules)) {
-                            throw new IllegalStateException("Brave filter list rejected");
+                        File cacheFile = new File(application.getCacheDir(), "ytcar-brave-v1-" + expectedHash + ".bin");
+                        candidate = AdblockEngine.create();
+                        boolean cacheHit = cacheFile.isFile() && cacheFile.length() > 0
+                                && candidate.deserializeFrom(cacheFile);
+                        if (cacheHit) {
+                            Log.i(TAG, "BRAVE_CACHE_HIT: compiled filter engine loaded from disk");
+                        } else {
+                            try { candidate.close(); } catch (Throwable ignored) {}
+                            candidate = AdblockEngine.create();
+                            String rules = read(application, "adblock/filter-list.txt");
+                            if (rules.trim().isEmpty()) {
+                                throw new IllegalStateException("Brave filter list is empty");
+                            }
+                            String actualHash = sha256(rules);
+                            if (!expectedHash.equals(actualHash)) {
+                                throw new IllegalStateException("Brave filter-list checksum mismatch");
+                            }
+                            Log.i(TAG, "BRAVE_CACHE_MISS: compiling " + rules.length()
+                                    + " chars / " + countLines(rules) + " lines");
+                            if (!candidate.loadFilterList(rules)) {
+                                throw new IllegalStateException("Brave filter list rejected");
+                            }
+                            if (candidate.serializeTo(cacheFile)) {
+                                Log.i(TAG, "BRAVE_CACHE_SAVED: compiled filter engine cached");
+                            } else {
+                                Log.w(TAG, "Unable to persist compiled Brave filter cache");
+                            }
                         }
 
                         String resources = read(application, "adblock/resources.json");
@@ -107,7 +140,9 @@ public final class BraveAdblockBridge {
 
                         engine = candidate;
                         candidate = null;
-                        Log.i(TAG, "BRAVE_READY: adblock-rust engine and resources initialized");
+                        Log.i(TAG, "BRAVE_READY: cache=" + (cacheFile.isFile() ? "available" : "not-saved")
+                                + " initMs=" + (SystemClock.elapsedRealtime() - initStarted));
+                        pruneOldCaches(application.getCacheDir(), cacheFile.getName());
                     } catch (Throwable error) {
                         if (candidate != null) {
                             try { candidate.close(); } catch (Throwable ignored) {}
@@ -179,7 +214,17 @@ public final class BraveAdblockBridge {
             }
 
             String type = requestType(uri, accept);
-            AdblockEngine.Decision decision = active.check(url, source, type);
+            String cacheKey = type + "\n" + source + "\n" + url;
+            AdblockEngine.Decision decision;
+            synchronized (DECISION_CACHE) {
+                decision = DECISION_CACHE.get(cacheKey);
+            }
+            if (decision == null) {
+                decision = active.check(url, source, type);
+                synchronized (DECISION_CACHE) {
+                    DECISION_CACHE.put(cacheKey, decision);
+                }
+            }
             long checked = CHECKED.incrementAndGet();
 
             if (decision.rewritten != null && !decision.rewritten.isEmpty()
@@ -314,6 +359,22 @@ public final class BraveAdblockBridge {
         long count = 0;
         for (int i = 0; i < value.length(); i++) if (value.charAt(i) == '\n') count++;
         return count;
+    }
+
+    private static String sha256(String value) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8));
+        StringBuilder out = new StringBuilder(digest.length * 2);
+        for (byte item : digest) out.append(String.format(java.util.Locale.ROOT, "%02x", item & 0xff));
+        return out.toString();
+    }
+
+    private static void pruneOldCaches(File directory, String keepName) {
+        File[] stale = directory.listFiles((dir, name) ->
+                name.startsWith("ytcar-brave-v1-") && !name.equals(keepName));
+        if (stale != null) for (File file : stale) {
+            try { file.delete(); } catch (Throwable ignored) {}
+        }
     }
 
     private static String read(Context context, String name) throws Exception {
