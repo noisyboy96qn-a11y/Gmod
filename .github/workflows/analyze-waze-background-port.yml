@@ -94,6 +94,11 @@ jobs:
             strings -a "$DEX" | grep -iE 'waze|com\.waze|background|foreground|startService|stopService|AccessibilityService|BOOT_COMPLETED|launch.*package|package.*launch' | head -n 1500 >> work/dex-string-hits.txt || true
           done
           timeout 300 "$JADX" --show-bad-code --threads-count 6 -d work/youtube-jadx 'YoutubeCar-v17 (1).apk' > work/youtube-jadx.log 2>&1 || true
+          mkdir -p work/maps-waze-classes
+          for CLASS in org.ungoogled.car.CarWazeSession org.ungoogled.car.WazeModClient org.ungoogled.car.WazeModAccessActivity org.ungoogled.ui.CustomizationActivity org.ungoogled.car.WazeData; do
+            OUT="work/maps-waze-classes/${CLASS##*.}.java"
+            timeout 120 "$JADX" --single-class "$CLASS" --single-class-output "$OUT" --no-res work/GoogleMapsClone.apk > "work/maps-waze-classes/${CLASS##*.}.log" 2>&1 || true
+          done
           mkdir -p work/youtube-waze-sources
           python3 - <<'PY'
           from pathlib import Path
@@ -126,6 +131,7 @@ jobs:
             work/dex-string-hits.txt
             work/analysis-summary.txt
             work/youtube-waze-sources/**
+            work/maps-waze-classes/**
             work/youtube-jadx.log
           if-no-files-found: error
           retention-days: 14
