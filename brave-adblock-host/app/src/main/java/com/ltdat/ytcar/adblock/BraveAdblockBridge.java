@@ -352,10 +352,10 @@ public final class BraveAdblockBridge {
             }
 
             String combined = bootstrap
-                    + "\\n;(function(){try{"
+                    + "\n;(function(){try{"
                     + "if(window.__YTCarBraveScriptletsInjected)return;"
                     + scriptlets
-                    + "\\nwindow.__YTCarBraveScriptletsInjected=true;"
+                    + "\nwindow.__YTCarBraveScriptletsInjected=true;"
                     + "}catch(e){}})();";
             Log.i(TAG, "BRAVE_DOCUMENT_START_READY scriptlets=true bytes=" + combined.length());
             return combined;
