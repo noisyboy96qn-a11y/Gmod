@@ -7,6 +7,9 @@ on:
       - ".github/workflows/build-youtubecar-custom.yml"
       - "scripts/patch-youtubecar-no-waze.py"
       - "scripts/patch-player-grid.py"
+      - "scripts/patch-bookmarks-and-donate.py"
+      - "assets/bookmark_youtube_music.svg"
+      - "assets/bookmark_google.svg"
       - "assets/donate-profile.jpg"
       - "keys/youtubecar-key-transfer-public.pem"
       - "YoutubeCar-v17 (1).apk"
@@ -41,33 +44,14 @@ jobs:
           apktool d -f "YoutubeCar-v17 (1).apk" -o decoded
           mkdir -p dist
           sha256sum "YoutubeCar-v17 (1).apk" assets/donate-profile.jpg > dist/SOURCE_SHA256SUMS.txt
-      - name: Collect bookmark source evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p evidence/smali evidence/layout evidence/values
-          for root in decoded/smali*; do
-            for cls in com/otonoj1301/ytcar/ui/BookmarkStore.smali com/otonoj1301/ytcar/ui/BookmarkFaviconLoader.smali com/otonoj1301/ytcar/MainActivity.smali com/otonoj1301/ytcar/ui/PlayerScreen.smali; do
-              if [[ -f "$root/$cls" ]]; then cp "$root/$cls" "evidence/smali/$(basename "$root")-$(basename "$cls")"; fi
-            done
-          done
-          for f in phone_home.xml player.xml car_bookmark_item.xml site_launcher_item.xml; do
-            [[ ! -f "decoded/res/layout/$f" ]] || cp "decoded/res/layout/$f" evidence/layout/
-          done
-          for f in strings.xml ids.xml arrays.xml public.xml; do
-            [[ ! -f "decoded/res/values/$f" ]] || cp "decoded/res/values/$f" evidence/values/
-          done
-          find decoded/res/drawable* decoded/res/mipmap* -maxdepth 1 -type f 2>/dev/null | grep -Ei '/(ic_youtube|youtube|music|google|bookmark|favicon)' > evidence/icon-index.txt || true
-          grep -RniE 'youtube.?music|music\.youtube|google\.com|default|restoreDefaults|hasDefaultBookmarks' evidence/smali evidence/values > evidence/bookmark-hits.txt || true
-          zip -qr bookmark-source-evidence.zip evidence
-
       - name: Patch Waze integration, author labels and Donate portrait
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet Pillow
+          python3 -m pip install --quiet Pillow CairoSVG
           python3 scripts/patch-youtubecar-no-waze.py decoded assets/donate-profile.jpg
           python3 scripts/patch-player-grid.py decoded/res/layout/player.xml
+          python3 scripts/patch-bookmarks-and-donate.py decoded assets
           echo "BOOKMARK_SAVE_ACTION_PRESERVED"
       - name: Rebuild and verify APK package
         shell: bash
@@ -132,20 +116,12 @@ jobs:
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source APK: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; upscaled the Donate portrait 4x with stronger edge sharpening; hid the unused bookmark “Chưa chọn ảnh” side panel and expanded the bookmark grid to full width.
-          Preserved: YouTube playback, Android Auto player, existing “Lưu trang này” bookmark action, saved bookmarks, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow.
+          Changes: removed WazeMod client/API, overlay bubble, Waze settings UI, manifest queries and Waze resources; removed author name/email; Donate portrait is no longer tappable; added YouTube Music and Google bookmarks through a one-time migration; packaged crisp 1024px local logos for both bookmark screens; hid the unused bookmark “Chưa chọn ảnh” side panel and expanded the bookmark grid to full width.
+          Preserved: YouTube playback, Android Auto player, existing bookmarks and “Lưu trang này” action, voice, media controls, Donate dialog and its dynamic bank-transfer QR flow. The one-time bookmark migration does not reset existing saved entries.
           Installation: the existing signing key is reused, so install as an update without uninstalling the current app. Existing app data and bookmarks should remain intact.
           Key persistence: future builds require the same YT_CAR_SIGNING_BUNDLE_B64 Actions secret.
           EOF
           echo "APK_SIGNED_AND_VERIFIED"
-      - name: Upload bookmark source evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: YoutubeCar-Bookmark-Source-Evidence
-          path: bookmark-source-evidence.zip
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Commit finished APK to the feature branch
         shell: bash
         run: |
