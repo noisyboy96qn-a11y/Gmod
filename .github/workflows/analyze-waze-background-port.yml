@@ -10,7 +10,7 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,7 +21,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Download Google Maps clone reference APK
+      - name: Download reference APK and prepare tools
         shell: bash
         run: |
           set -euo pipefail
@@ -31,13 +31,6 @@ jobs:
             -o work/GoogleMapsClone.apk
           test -s work/GoogleMapsClone.apk
           test -s 'YoutubeCar-v17 (1).apk'
-          sha256sum work/GoogleMapsClone.apk 'YoutubeCar-v17 (1).apk' | tee work/apk-sha256.txt
-          ls -lh work/GoogleMapsClone.apk 'YoutubeCar-v17 (1).apk'
-
-      - name: Install APK inspection tools
-        shell: bash
-        run: |
-          set -euo pipefail
           curl -fsSL https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.11.1.jar -o /usr/local/bin/apktool.jar
           printf '%s\n' '#!/usr/bin/env bash' 'exec java -jar /usr/local/bin/apktool.jar "$@"' > /usr/local/bin/apktool
           chmod +x /usr/local/bin/apktool
@@ -46,8 +39,7 @@ jobs:
           import json
           d=json.load(open('work/jadx-release.json'))
           assets=[a['browser_download_url'] for a in d.get('assets',[]) if a.get('name','').startswith('jadx-') and a.get('name','').endswith('.zip')]
-          if not assets:
-              raise SystemExit('No JADX zip asset found in latest release')
+          if not assets: raise SystemExit('No JADX zip asset found')
           print(assets[0])
           PY
           )"
@@ -59,99 +51,81 @@ jobs:
           chmod +x "$JADX"
           echo "JADX=$JADX" >> "$GITHUB_ENV"
           "$JADX" --version
-          apktool --version
+          sha256sum 'YoutubeCar-v17 (1).apk' work/GoogleMapsClone.apk | tee work/apk-sha256.txt
+          unzip -l work/GoogleMapsClone.apk | grep -E 'classes[0-9]*\\.dex' | tail -n 5
 
-      - name: Decode manifests, resources, and application code
+      - name: Decode manifests and resources without smali
         shell: bash
         run: |
           set -euo pipefail
-          apktool d -f 'YoutubeCar-v17 (1).apk' -o work/youtube-apktool >/dev/null
-          apktool d -f work/GoogleMapsClone.apk -o work/maps-apktool >/dev/null
-          "$JADX" --show-bad-code -d work/youtube-jadx 'YoutubeCar-v17 (1).apk' > work/youtube-jadx.log 2>&1 || true
-          "$JADX" --show-bad-code -d work/maps-jadx work/GoogleMapsClone.apk > work/maps-jadx.log 2>&1 || true
+          apktool d -f -s 'YoutubeCar-v17 (1).apk' -o work/youtube-apktool >/dev/null
+          apktool d -f -s work/GoogleMapsClone.apk -o work/maps-apktool >/dev/null
           {
-            echo '=== YOUTUBE CAR BADGING ==='
-            aapt dump badging 'YoutubeCar-v17 (1).apk' | head -n 8 || true
-            echo
-            echo '=== GOOGLE MAPS CLONE BADGING ==='
-            aapt dump badging work/GoogleMapsClone.apk | head -n 8 || true
-            echo
             echo '=== YOUTUBE CAR MANIFEST ==='
             cat work/youtube-apktool/AndroidManifest.xml
             echo
             echo '=== GOOGLE MAPS CLONE MANIFEST ==='
             cat work/maps-apktool/AndroidManifest.xml
-          } > work/app-manifests-and-packages.txt
+            echo
+            echo '=== APKTOOL STRING REFERENCES ==='
+            grep -RinE 'waze|com\\.waze|Tự động chạy Waze|chạy ngầm|chạy nền' work/youtube-apktool/res work/maps-apktool/res 2>/dev/null | head -n 1600 || true
+          } > work/manifests-and-resources.txt
 
-      - name: Collect Waze-related source and resource evidence
+      - name: Extract DEX strings and decompile YouTubeCar
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          from zipfile import ZipFile
+          from pathlib import Path
+          import re, subprocess
+          for apk, label in [('YoutubeCar-v17 (1).apk','youtube'),('work/GoogleMapsClone.apk','maps')]:
+              out=Path('work')/f'{label}-dex'
+              out.mkdir(exist_ok=True)
+              with ZipFile(apk) as z:
+                  for name in z.namelist():
+                      if re.fullmatch(r'classes[0-9]*\\.dex',name):
+                          (out/Path(name).name).write_bytes(z.read(name))
+          PY
+          : > work/dex-string-hits.txt
+          for DEX in work/youtube-dex/*.dex work/maps-dex/*.dex; do
+            [ -f "$DEX" ] || continue
+            echo "===== $DEX =====" >> work/dex-string-hits.txt
+            strings -a "$DEX" | grep -iE 'waze|com\\.waze|background|foreground|startService|stopService|AccessibilityService|BOOT_COMPLETED|launch.*package|package.*launch' | head -n 1500 >> work/dex-string-hits.txt || true
+          done
+          timeout 300 "$JADX" --show-bad-code --threads-count 6 -d work/youtube-jadx 'YoutubeCar-v17 (1).apk' > work/youtube-jadx.log 2>&1 || true
+          mkdir -p work/youtube-waze-sources
+          python3 - <<'PY'
           from pathlib import Path
           import re, shutil
-          root=Path('work')
-          out=root/'evidence'
-          out.mkdir(exist_ok=True)
-          patterns=re.compile(r'waze|com\\.waze|startForegroundService|startService\\(|stopService\\(|getLaunchIntentForPackage|startActivity\\(|PackageManager|BOOT_COMPLETED|AccessibilityService|moveTaskToBack|finishAndRemoveTask',re.I)
-          for app in ('youtube','maps'):
-              src=root/f'{app}-jadx'/'sources'
-              dst=out/app/'sources'
-              if not src.exists():
-                  continue
-              for f in src.rglob('*'):
-                  if not f.is_file() or f.suffix not in ('.java','.kt'):
-                      continue
-                  try: s=f.read_text(encoding='utf-8',errors='ignore')
-                  except Exception: continue
-                  if re.search(r'waze|com\\.waze',s,re.I):
-                      target=dst/f.relative_to(src)
-                      target.parent.mkdir(parents=True,exist_ok=True)
-                      shutil.copy2(f,target)
-              for p in (root/f'{app}-apktool'/'AndroidManifest.xml',):
-                  if p.exists():
-                      target=out/app/p.name
-                      target.parent.mkdir(parents=True,exist_ok=True)
-                      shutil.copy2(p,target)
-              res=root/f'{app}-apktool'/'res'
-              if res.exists():
-                  values=out/app/'res-values'
-                  values.mkdir(parents=True,exist_ok=True)
-                  for f in res.glob('values*/**/*.xml'):
-                      if f.is_file():
-                          shutil.copy2(f,values/f'{f.parent.name}_{f.name}')
-          with (out/'source-search.txt').open('w') as w:
-              for app in ('youtube','maps'):
-                  w.write(f'===== {app.upper()} WAZE REFERENCES =====\\n')
-                  src=root/f'{app}-jadx'/'sources'
-                  if src.exists():
-                      for f in src.rglob('*.java'):
-                          try: s=f.read_text(encoding='utf-8',errors='ignore')
-                          except Exception: continue
-                          if re.search(r'waze|com\\.waze',s,re.I):
-                              w.write(f'\\n--- {f} ---\\n')
-                              for i,line in enumerate(s.splitlines(),1):
-                                  if patterns.search(line):
-                                      w.write(f'{i}: {line[:500]}\\n')
+          src=Path('work/youtube-jadx/sources')
+          dst=Path('work/youtube-waze-sources')
+          for f in src.rglob('*.java') if src.exists() else []:
+              s=f.read_text(encoding='utf-8',errors='ignore')
+              if re.search(r'waze|com\\.waze',s,re.I):
+                  target=dst/f.relative_to(src)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copy2(f,target)
           PY
           {
-            echo '=== APKTOOL MANIFEST / RESOURCE STRING MATCHES ==='
-            grep -RinE 'waze|com\\.waze|Tự động chạy Waze|chạy ngầm|chạy nền' work/youtube-apktool/res work/maps-apktool/res 2>/dev/null | head -n 1200 || true
+            echo '=== DEX STRINGS ==='
+            cat work/dex-string-hits.txt
             echo
-            echo '=== JADX WAZE SOURCE FILES ==='
-            find work/evidence -type f | sort
-          } > work/evidence/summary.txt
-          cat work/evidence/summary.txt
+            echo '=== YOUTUBE WAZE-SPECIFIC SOURCE FILES ==='
+            find work/youtube-waze-sources -type f -print
+          } > work/analysis-summary.txt
+          cat work/analysis-summary.txt
 
-      - name: Upload inspection evidence
+      - name: Upload Waze analysis evidence
         uses: actions/upload-artifact@v4
         with:
           name: waze-background-port-analysis
           path: |
-            work/app-manifests-and-packages.txt
             work/apk-sha256.txt
-            work/evidence/**
+            work/manifests-and-resources.txt
+            work/dex-string-hits.txt
+            work/analysis-summary.txt
+            work/youtube-waze-sources/**
             work/youtube-jadx.log
-            work/maps-jadx.log
           if-no-files-found: error
           retention-days: 14
