@@ -1,8 +1,8 @@
-name: Build YouTubeCar v18.9 - Adaptive DOM and Polling
+name: Build YouTubeCar v18.10 - Brave-first Ad Blocking
 
 on:
   push:
-    branches: [feature/youtubecar-v18-9-phone-media-unlock]
+    branches: [feature/youtubecar-v18-10-brave-first]
     paths:
       - ".github/workflows/build-youtubecar-brave.yml"
       - "brave-adblock-host/**"
@@ -12,6 +12,7 @@ on:
       - "scripts/merge-brave-payload-dex.py"
       - "scripts/patch-youtubecar-v17-personal.py"
       - "assets/donate-avatar.jpg"
+      - "assets/adblock/youtube-document-start.js"
       - "YoutubeCar-v17 (1).apk"
   workflow_dispatch:
 
@@ -19,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: youtubecar-v18-8-performance
+  group: youtubecar-v18-10-brave-first
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +31,7 @@ jobs:
       - name: Checkout isolated Brave experiment branch
         uses: actions/checkout@v4
         with:
-          ref: feature/youtubecar-v18-9-phone-media-unlock
+          ref: feature/youtubecar-v18-10-brave-first
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -80,6 +81,20 @@ jobs:
             assets/adblock/filter-list.txt \
             assets/adblock/FILTER_SOURCES.txt
           test -s assets/adblock/filter-list.sha256
+          test -s assets/adblock/youtube-document-start.js
+          grep -F "googlevideo.com/initplayback?source=youtube" assets/adblock/filter-list.txt
+          grep -F "json-prune-fetch-response" assets/adblock/filter-list.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          resources = json.loads(Path("brave-adblock-host/app/src/main/assets/adblock/resources.json").read_text())
+          names = {item.get("name") for item in resources}
+          required = {"json-prune-fetch-response.js", "json-prune.js", "trusted-replace-xhr-response.js"}
+          missing = required - names
+          if missing:
+              raise SystemExit("Missing uBlock scriptlet resources: " + ", ".join(sorted(missing)))
+          print("YOUTUBE_SCRIPTLET_RESOURCES_OK=" + ",".join(sorted(required)))
+          PY
           cp assets/adblock/filter-list.txt \
             brave-adblock-host/app/src/main/assets/adblock-filter-list.txt
           mkdir -p brave-adblock-host/app/src/main/assets/adblock
@@ -181,12 +196,18 @@ jobs:
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           "$BT/aapt" dump badging dist/merged-unsigned.apk > dist/APK_BADGING.txt
           grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
-          grep -F "versionCode='27'" dist/APK_BADGING.txt
-          grep -F "versionName='0.1.11'" dist/APK_BADGING.txt
+          grep -F "versionCode='28'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.12'" dist/APK_BADGING.txt
           grep -F "sdkVersion:'26'" dist/APK_BADGING.txt
           unzip -l dist/merged-unsigned.apk | grep -F "lib/arm64-v8a/libadblock_ffi.so"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
-          echo "APK_REBUILD_AND_STATIC_CHECKS_OK"
+          unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/youtube-document-start.js"
+          grep -F "BraveAdblockBridge;->documentStartScript" decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali
+          if grep -Eq "ytp-ad-skip-button|ytp-skip-ad-button|wasAdMuted" decoded/assets/player-bridge.js; then
+            echo "::error::Skip Ads code remains in the Brave-only experiment"
+            exit 1
+          fi
+          echo "BRAVE_DOCUMENT_START_AND_NO_SKIP_STATIC_CHECKS_OK"
       - name: Reuse the existing YouTubeCar signing key
         shell: bash
         env:
@@ -230,40 +251,40 @@ jobs:
             --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
             --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
             --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
-            --out dist/YoutubeCar-v18.9-Phone-Media-Unlocked.apk dist/aligned.apk
+            --out dist/YoutubeCar-v18.10-Brave-First-Blocking.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs \
-            dist/YoutubeCar-v18.9-Phone-Media-Unlocked.apk | tee dist/SIGNING_CERTIFICATE.txt
-          sha256sum dist/YoutubeCar-v18.9-Phone-Media-Unlocked.apk > dist/SHA256SUMS.txt
+            dist/YoutubeCar-v18.10-Brave-First-Blocking.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v18.10-Brave-First-Blocking.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Version: 0.1.11 / versionCode 27
-          Change: Brave adblock-rust 0.13.x is the primary request/cosmetic filter through a minimal Java JNI bridge. The original in-player Auto Skip Ads JavaScript routine is unchanged and remains only as a fallback for in-stream ads that cannot safely be blocked at the network layer. The previous limited hard-coded Google-domain request blocker is replaced by Brave.
+          Version: 0.1.12 / versionCode 28
+          Change: Brave adblock-rust is the only ad-removal engine in this experiment; legacy in-player Auto Skip Ads is intentionally disabled to measure blocking performance without a skip fallback. Brave checks Googlevideo /initplayback XHRs against the filter lists; only /videoplayback media segments retain a playback fast-path. A YouTube-only AndroidX WebView DOCUMENT_START_SCRIPT installs a lightweight fetch/XHR response-pruner before page scripts run, and appends Brave/uBlock scriptlets when the compiled engine is ready.
           Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
           Filter lists: Brave Default Adblock Filters, Brave Default Privacy Filters, Brave First Party Adblock Filters, and Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
-          Minimum Android version: 8.0 (API 26). Phone media unlock: removed only the non-car-host code path that forced the active tab into background mode after each media state report; this previously paused all HTML video/audio and blocked play commands on phones. Pausing inactive tabs, app deactivation, tab switching, and teardown behavior remain in place. Performance update: document-wide MutationObserver now triggers video scans only for video mutations, and media/navigation refreshes only for interactive-link/control mutations; YouTube enhancement cleanup is scheduled only when relevant interactive elements change; the YouTube player observer remains responsible for player mutations. Playback position/media-session refresh stays at 1 second only while a selected video is actively playing; paused/idle polling and background/hidden checks run at 5 seconds, with immediate refreshes on media events. Video scans run at most every 5 seconds as a safety net and immediately after relevant DOM changes. CookieManager.flush no longer blocks onPageFinished: page-finished calls are coalesced for 1.5 seconds on a dedicated daemon worker and app pause requests an immediate worker-thread flush. This preserves explicit cookie persistence without disk I/O on the UI thread. Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is prewarmed before page subresources; shouldInterceptRequest avoids all WebView method calls on its background thread; Googlevideo media requests remain on a playback fast-path because normal segments and in-stream ads share the CDN; ytimg fast-path is restricted to known static assets and thumbnails; youtubei.googleapis.com fast-path is restricted to core player/next/browse endpoints; other YouTube infrastructure requests are evaluated by Brave; request types use Sec-Fetch-Dest, MIME, Accept, and file-extension hints; filter rules include Brave Default Adblock, Privacy, First Party, and Vietnamese regional lists; cosmetics queue until the engine is ready without repeated 250 ms UI polling; compiled Brave filters are cached on-device by filter-list SHA-256; request decisions use a bounded 1024-entry cache; startup requests do not wait for engine initialization; slow checks, exceptions, and important-rule blocks are logged. Auto Skip Ads remains unchanged as a fallback.
+          Minimum Android version: 8.0 (API 26). Phone media unlock: removed only the non-car-host code path that forced the active tab into background mode after each media state report; this previously paused all HTML video/audio and blocked play commands on phones. Pausing inactive tabs, app deactivation, tab switching, and teardown behavior remain in place. Ad-blocking update: document-start response pruning removes YouTube playerAds, adPlacements, adSlots, adBreakHeartbeatParams and ad-slot/reel ad metadata from targeted YouTube JSON endpoints; request and scriptlet filtering use the current Brave/uBlock lists; YouTube enhancement cleanup is scheduled only when relevant interactive elements change; the YouTube player observer remains responsible for player mutations. Playback position/media-session refresh stays at 1 second only while a selected video is actively playing; paused/idle polling and background/hidden checks run at 5 seconds, with immediate refreshes on media events. Video scans run at most every 5 seconds as a safety net and immediately after relevant DOM changes. CookieManager.flush no longer blocks onPageFinished: page-finished calls are coalesced for 1.5 seconds on a dedicated daemon worker and app pause requests an immediate worker-thread flush. This preserves explicit cookie persistence without disk I/O on the UI thread. Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is prewarmed before page subresources; shouldInterceptRequest avoids all WebView method calls on its background thread; Googlevideo media requests remain on a playback fast-path because normal segments and in-stream ads share the CDN; ytimg fast-path is restricted to known static assets and thumbnails; youtubei.googleapis.com fast-path is restricted to core player/next/browse endpoints; other YouTube infrastructure requests are evaluated by Brave; request types use Sec-Fetch-Dest, MIME, Accept, and file-extension hints; filter rules include Brave Default Adblock, Privacy, First Party, and Vietnamese regional lists; cosmetics queue until the engine is ready without repeated 250 ms UI polling; compiled Brave filters are cached on-device by filter-list SHA-256; request decisions use a bounded 1024-entry cache; startup requests do not wait for engine initialization; slow checks, exceptions, and important-rule blocks are logged. Auto Skip Ads remains unchanged as a fallback.
           Installation: signed with the existing YTCar signing key; install as an update without uninstalling the previous personal build.
-          Test note: network blocking and cosmetic filtering are integrated; YouTube in-stream ad removal still requires real-device verification because YouTube changes ad delivery frequently.
+          Test note: Brave-only experimental build; no Skip Ads fallback is active. Test pre-roll and mid-roll ads, normal video playback, live streams, autoplay, and Android Auto. If ads play through or playback is disrupted, roll back to v18.9 Phone Media Unlocked.
           EOF
           echo "APK_SIGNED_AND_VERIFIED"
       - name: Commit APK to the experimental branch
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/YoutubeCar-v18.9-Phone-Media-Unlocked.apk ./YoutubeCar-v18.9-Phone-Media-Unlocked.apk
+          cp dist/YoutubeCar-v18.10-Brave-First-Blocking.apk ./YoutubeCar-v18.10-Brave-First-Blocking.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add YoutubeCar-v18.9-Phone-Media-Unlocked.apk
+          git add YoutubeCar-v18.10-Brave-First-Blocking.apk
           if ! git diff --cached --quiet; then
-            git commit -m "Build YouTubeCar v18.9 phone media unlock"
-            git push origin HEAD:feature/youtubecar-v18-9-phone-media-unlock
+            git commit -m "Build YouTubeCar v18.10 Brave-first ad blocking"
+            git push origin HEAD:feature/youtubecar-v18-10-brave-first
           fi
       - name: Upload signed APK and diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v18.9-Phone-Media-Unlocked
+          name: YoutubeCar-v18.10-Phone-Media-Unlocked
           path: |
-            dist/YoutubeCar-v18.9-Phone-Media-Unlocked.apk
+            dist/YoutubeCar-v18.10-Brave-First-Blocking.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/SOURCE_SHA256SUMS.txt
