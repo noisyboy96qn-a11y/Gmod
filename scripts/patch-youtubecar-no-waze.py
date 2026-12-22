@@ -259,19 +259,17 @@ def replace_image(d,photo):
     out=d/"res/drawable-nodpi/author_donate_qr.jpg"
     if not out.exists(): die("author_donate_qr.jpg missing")
     try:
-        from PIL import Image, ImageFilter, ImageEnhance
+        from PIL import Image
     except ImportError:
         die("Pillow missing")
     with Image.open(photo) as source:
+        # Use the uploaded high-resolution portrait as-is; this is a small avatar,
+        # and the click-to-enlarge listener remains disabled separately.
         im=source.convert("RGB")
-        # The embedded source is small (about 160x310). Upscale 4x for the
-        # full-screen Donate preview, then apply controlled edge sharpening.
-        target=(im.width*4, im.height*4)
-        im=im.resize(target,Image.Resampling.LANCZOS)
-        im=im.filter(ImageFilter.UnsharpMask(radius=1.45,percent=205,threshold=2))
-        im=ImageEnhance.Sharpness(im).enhance(1.22)
-        im=ImageEnhance.Contrast(im).enhance(1.035)
-        im.save(out,format="JPEG",quality=96,optimize=True,progressive=True,subsampling=0)
+        if im.width < 190 or im.height < 360:
+            die(f"Donate portrait source is unexpectedly small: {im.size}")
+        im.save(out,format="JPEG",quality=94,optimize=True,progressive=True,subsampling=0)
+    print(f"DONATE_IMAGE_SOURCE_USED_AT_NATIVE_SIZE: {im.width}x{im.height}")
 def remove_bytecode(d):
     n=0
     targets=("lambda$new$0","lambda$new$1","lambda$onCreate$20","lambda$onCreate$21","lambda$connectWazeMod","lambda$toggleWazeModConnection","lambda$updateWazeSettings","wazeHostLabel")
