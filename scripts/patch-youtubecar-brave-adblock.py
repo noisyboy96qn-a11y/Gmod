@@ -114,56 +114,61 @@ def patch_player_bridge(root: Path) -> None:
         }
       }
 '''
-    new_ad_handler = r'''      var v = document.querySelector('.html5-video-player video') || document.querySelector('video');
-      if (isAd) {
-        var player = document.querySelector('.html5-video-player');
-        var skipSelector = '.ytp-ad-skip-button:not([disabled]), .ytp-ad-skip-button-modern:not([disabled]), .ytp-skip-ad-button:not([disabled])';
-        var skipBtns = player ? player.querySelectorAll(skipSelector) : document.querySelectorAll(skipSelector);
-        var now = Date.now();
+    new_ad_handler = r'''      var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+      var v = player ? player.querySelector('video') : document.querySelector('video');
+      var skipSelector = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, [class*="ytp-ad-skip"], button[aria-label*="Skip ad" i], [role="button"][aria-label*="Skip ad" i], button[aria-label*="Bỏ qua quảng cáo" i], [role="button"][aria-label*="Bỏ qua quảng cáo" i]';
+      var skipNodes = player ? player.querySelectorAll(skipSelector) : document.querySelectorAll(skipSelector);
+      var skipTarget = null;
+      var hasVisibleSkip = false;
 
-        // Click only YouTube's explicit ad-skip controls. Avoid generic buttons
-        // whose class happens to contain "skip" (for example, skip-intro UI).
-        var clickedSkip = false;
-        for (var i = 0; i < skipBtns.length; i++) {
-          var btn = skipBtns[i];
-          var visible = !!(btn && (btn.getClientRects().length || btn.offsetWidth || btn.offsetHeight));
-          if (!visible || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-          var lastClick = v ? Number(v.__ytcarLastAdSkipClickAt || 0) : 0;
-          if (now - lastClick < 650) break;
-          try {
-            btn.click();
-            clickedSkip = true;
-            if (v) v.__ytcarLastAdSkipClickAt = now;
-          } catch (e) {}
-          break;
+      for (var i = 0; i < skipNodes.length; i++) {
+        var candidate = skipNodes[i];
+        var target = candidate.matches && candidate.matches('button,[role="button"]')
+          ? candidate
+          : (candidate.querySelector && candidate.querySelector('button,[role="button"]')) || candidate;
+        var rects = target && target.getClientRects ? target.getClientRects() : [];
+        var visible = !!(target && rects && rects.length &&
+          !target.hidden && target.getAttribute('aria-hidden') !== 'true');
+        if (!visible) continue;
+        hasVisibleSkip = true;
+        var disabled = !!(target.disabled ||
+          target.getAttribute('disabled') !== null ||
+          target.getAttribute('aria-disabled') === 'true' ||
+          target.getAttribute('data-disabled') === 'true');
+        if (!disabled && !skipTarget) skipTarget = target;
+      }
+
+      // Do not rely solely on ad-showing class: some YouTube layouts expose
+      // the active skip control before/without that class on the player root.
+      var isAd = !!((player && player.classList &&
+        (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
+        hasVisibleSkip);
+
+      if (isAd) {
+        var now = Date.now();
+        if (skipTarget) {
+          var lastClick = player ? Number(player.__ytcarLastAdSkipClickAt || 0) : 0;
+          if (now - lastClick >= 300) {
+            try {
+              skipTarget.click();
+              if (player) player.__ytcarLastAdSkipClickAt = now;
+            } catch (e) {}
+          }
         }
 
-        if (v) {
-          if (!v.muted) {
-            v.muted = true;
-            wasAdMuted = true;
-          }
-
-          // Some skippable ad creatives expose a seekable duration before the
-          // skip button appears. Try a bounded seek; never hammer currentTime.
-          var duration = Number(v.duration);
-          var lastSeek = Number(v.__ytcarLastAdSeekAt || 0);
-          if (!clickedSkip && Number.isFinite(duration) && duration > 0.5 &&
-              v.readyState >= 2 && v.currentTime < duration - 0.25 &&
-              now - lastSeek >= 1200) {
-            v.__ytcarLastAdSeekAt = now;
-            try { v.currentTime = Math.max(0, duration - 0.15); } catch (e) {}
-          }
+        if (v && !v.muted) {
+          v.muted = true;
+          wasAdMuted = true;
         }
       } else if (wasAdMuted && v) {
-        // Restore audio only when this routine muted it; preserve a user's
-        // pre-existing mute choice.
+        // Restore audio only when this routine muted it.
         v.muted = false;
         wasAdMuted = false;
         if (v.paused && !background) {
           try { v.play(); } catch (e) {}
         }
       }
+      return isAd;
 '''
     script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
 
@@ -318,10 +323,16 @@ def patch_player_bridge(root: Path) -> None:
 
   function scheduleYoutubeAdSkip() {
     if (ytAdSkipTimer !== null) return;
-    ytAdSkipTimer = window.setTimeout(function () {
+    function runAdSkipPass() {
       ytAdSkipTimer = null;
-      if (youtube()) handleYoutubeAds();
-    }, 90);
+      if (!youtube()) return;
+      var adStillActive = handleYoutubeAds();
+      // Retry only while this player is in an ad. This is a narrow 160 ms
+      // safety net for countdown/disabled-state transitions that do not emit
+      // a useful mutation or media event; normal pages have no polling timer.
+      if (adStillActive) ytAdSkipTimer = window.setTimeout(runAdSkipPass, 160);
+    }
+    ytAdSkipTimer = window.setTimeout(runAdSkipPass, 30);
   }
 
   function bindYoutubeAdVideo(video) {
@@ -341,15 +352,21 @@ def patch_player_bridge(root: Path) -> None:
 
   function attachYoutubeAdObserver() {
     if (!youtube()) return;
-    var player = document.querySelector('.html5-video-player');
+    var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
     if (!player) return;
 
     if (player !== ytAdObservedPlayer) {
       if (ytAdObserver) ytAdObserver.disconnect();
       ytAdObservedPlayer = player;
+
       function isAdRelatedNode(node) {
-        if (!node || node.nodeType !== 1) return false;
-        var selector = '.html5-video-player, video, [class*="ytp-ad"], .ytp-skip-ad-button';
+        if (!node) return false;
+        if (node.nodeType === 3) {
+          node = node.parentElement;
+          if (!node) return false;
+        }
+        if (node.nodeType !== 1) return false;
+        var selector = '.html5-video-player, video, [class*="ytp-ad"], [class*="ytp-skip"], button[aria-label*="Skip ad" i], button[aria-label*="Bỏ qua quảng cáo" i]';
         if (node.matches && node.matches(selector)) return true;
         return !!(node.querySelector && node.querySelector(selector));
       }
@@ -361,7 +378,9 @@ def patch_player_bridge(root: Path) -> None:
           var target = record.target;
           if (record.type === 'attributes') {
             relevant = target === player ||
-              !!(target && target.matches && target.matches('[class*="ytp-ad"], .ytp-skip-ad-button, video'));
+              !!(target && target.matches && target.matches('[class*="ytp-ad"], [class*="ytp-skip"], video, button[aria-label*="Skip ad" i], button[aria-label*="Bỏ qua quảng cáo" i]'));
+          } else if (record.type === 'characterData') {
+            relevant = isAdRelatedNode(target);
           } else {
             var added = record.addedNodes || [];
             var removed = record.removedNodes || [];
@@ -377,7 +396,8 @@ def patch_player_bridge(root: Path) -> None:
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['class', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden']
+        characterData: true,
+        attributeFilter: ['class', 'disabled', 'aria-disabled', 'data-disabled', 'hidden', 'aria-hidden', 'style', 'aria-label', 'title', 'tabindex']
       });
     }
 
@@ -464,6 +484,10 @@ def patch_player_bridge(root: Path) -> None:
         "attachYoutubeAdObserver",
         "scheduleYoutubeAdSkip",
         "handleYoutubeAds();",
+        "return isAd;",
+        "adStillActive",
+        "window.setTimeout(runAdSkipPass, 160)",
+        "characterData: true",
     ):
         if token not in script:
             fail(f"optimized Skip Ads fallback missing: {token}")
@@ -480,7 +504,7 @@ def patch_player_bridge(root: Path) -> None:
     if 'button[class*="skip"]' in script:
         fail("unsafe generic Skip button selector remains")
     write(path, script)
-    print("PATCH_OK: Brave adblock primary + optimized event-driven Skip Ads fallback; adaptive DOM/poll optimizations retained")
+    print("PATCH_OK: Brave adblock primary + immediate explicit Skip click + ad-scoped retry; adaptive DOM/poll optimizations retained")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
