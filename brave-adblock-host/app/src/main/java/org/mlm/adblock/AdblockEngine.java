@@ -17,14 +17,14 @@ public final class AdblockEngine implements AutoCloseable {
  private static native boolean nativeLoadFilterList(long p,String s);
  private static native boolean nativeLoadResources(long p,String s);
  private static native String nativeGetCosmeticResources(long p,String u);
- private static native String nativeCheckNetworkUrls(long p,String u,String s,String t);
+ private static native String nativeCheckNetworkUrls(long p,String u,String s,String t,String m);
  private static native byte[] nativeSerialize(long p);
  private static native boolean nativeDeserialize(long p,byte[] data);
  public synchronized boolean loadFilterList(String s){open();return nativeLoadFilterList(ptr,s);}
  public synchronized boolean loadResources(String s){open();return nativeLoadResources(ptr,s);}
- public Decision check(String u,String s,String t){
+ public Decision check(String u,String s,String t,String method){
   if(closed||ptr==0)return Decision.allow();
-  try{String j=nativeCheckNetworkUrls(ptr,u,s,t);if(j==null||j.isEmpty())return Decision.allow();JSONObject o=new JSONObject(j);
+  try{String j=nativeCheckNetworkUrls(ptr,u,s,t,method==null?"GET":method);if(j==null||j.isEmpty())return Decision.allow();JSONObject o=new JSONObject(j);
    return new Decision(o.optBoolean("matched"),o.isNull("redirect")?null:o.optString("redirect"),o.isNull("rewritten_url")?null:o.optString("rewritten_url"),o.optBoolean("important"),o.optBoolean("exception"));
   }catch(Throwable x){Log.w(TAG,"Network check failed open",x);return Decision.allow();}
  }
