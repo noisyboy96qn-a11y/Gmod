@@ -172,6 +172,20 @@ def patch_player_bridge(root: Path) -> None:
 '''
     script = replace_exact(script, old_ad_handler, new_ad_handler, "event-driven ad handler")
 
+    # The observer/timer lives in the outer player-bridge closure, while
+    # handleYoutubeAds is local to initYTCarModEnhancements. Export the local
+    # callback explicitly to avoid a cross-IIFE ReferenceError.
+    handler_export_old = r'''      return isAd;
+    }
+
+    function handleVoiceSearchAutoPlay() {'''
+    handler_export_new = r'''      return isAd;
+    }
+    window.__YTCarHandleYoutubeAds = handleYoutubeAds;
+
+    function handleVoiceSearchAutoPlay() {'''
+    script = replace_exact(script, handler_export_old, handler_export_new, "publish Skip Ads handler to observer scope")
+
     # Re-plan the status timer when playback state changes. Playback keeps its
     # one-second position refresh; paused/idle pages no longer run a one-second
     # DOM scan/report loop.
@@ -326,7 +340,12 @@ def patch_player_bridge(root: Path) -> None:
     function runAdSkipPass() {
       ytAdSkipTimer = null;
       if (!youtube()) return;
-      var adStillActive = handleYoutubeAds();
+      var adHandler = window.__YTCarHandleYoutubeAds;
+      if (typeof adHandler !== 'function') {
+        ytAdSkipTimer = window.setTimeout(runAdSkipPass, 100);
+        return;
+      }
+      var adStillActive = adHandler();
       // Retry only while this player is in an ad. This is a narrow 160 ms
       // safety net for countdown/disabled-state transitions that do not emit
       // a useful mutation or media event; normal pages have no polling timer.
@@ -489,6 +508,9 @@ def patch_player_bridge(root: Path) -> None:
         "adStillActive",
         "window.setTimeout(runAdSkipPass, 160)",
         "characterData: true",
+        "window.__YTCarHandleYoutubeAds = handleYoutubeAds;",
+        "window.__YTCarHandleYoutubeAds",
+        "typeof adHandler !== 'function',
     ):
         if token not in script:
             fail(f"optimized Skip Ads fallback missing: {token}")
@@ -505,7 +527,7 @@ def patch_player_bridge(root: Path) -> None:
     if 'button[class*="skip"]' in script:
         fail("unsafe generic Skip button selector remains")
     write(path, script)
-    print("PATCH_OK: Brave adblock primary + immediate explicit Skip click + ad-scoped retry; adaptive DOM/poll optimizations retained")
+    print("PATCH_OK: Brave adblock primary + exported Skip Ads callback + immediate explicit Skip click + ad-scoped retry; adaptive DOM/poll optimizations retained")
 
 def method_bounds(lines: list[str], signature: str) -> tuple[int, int]:
     starts = [i for i, line in enumerate(lines) if line.startswith(".method ") and signature in line]
