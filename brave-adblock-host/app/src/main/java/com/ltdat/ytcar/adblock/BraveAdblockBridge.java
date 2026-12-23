@@ -128,7 +128,7 @@ public final class BraveAdblockBridge {
                         if (!expectedHash.matches("[0-9a-f]{64}")) {
                             throw new IllegalStateException("Brave filter-list SHA-256 asset is invalid");
                         }
-                        File cacheFile = new File(application.getCacheDir(), "ytcar-brave-v1-" + expectedHash + ".bin");
+                        File cacheFile = new File(application.getCacheDir(), "ytcar-brave-v2-" + expectedHash + ".bin");
                         candidate = AdblockEngine.create();
                         boolean cacheHit = cacheFile.isFile() && cacheFile.length() > 0
                                 && candidate.deserializeFrom(cacheFile);
@@ -284,14 +284,19 @@ public final class BraveAdblockBridge {
             String type = requestType(uri, accept, fetchDest);
             // Source matching depends on document origin, not per-video path/query.
             // This improves cache reuse across YouTube video navigations.
-            String cacheKey = type + "\n" + sourceOrigin(source) + "\n" + url;
+            String httpMethod = request.getMethod();
+            if (httpMethod == null || httpMethod.isEmpty()) httpMethod = "GET";
+            String cacheKey = httpMethod.toUpperCase(java.util.Locale.ROOT)
+                    + "\n" + type + "\n" + sourceOrigin(source) + "\n" + url;
             AdblockEngine.Decision decision;
             synchronized (DECISION_CACHE) {
                 decision = DECISION_CACHE.get(cacheKey);
             }
             if (decision == null) {
                 long checkStartedNs = SystemClock.elapsedRealtimeNanos();
-                decision = active.check(url, source, type);
+                String httpMethod = request.getMethod();
+                if (httpMethod == null || httpMethod.isEmpty()) httpMethod = "GET";
+                decision = active.check(url, source, type, httpMethod);
                 long checkMs = (SystemClock.elapsedRealtimeNanos() - checkStartedNs) / 1_000_000L;
                 if (checkMs >= 12L) {
                     Log.w(TAG, "SLOW_FILTER_CHECK ms=" + checkMs
@@ -615,7 +620,7 @@ public final class BraveAdblockBridge {
 
     private static void pruneOldCaches(File directory, String keepName) {
         File[] stale = directory.listFiles((dir, name) ->
-                name.startsWith("ytcar-brave-v1-") && !name.equals(keepName));
+                (name.startsWith("ytcar-brave-v1-") || name.startsWith("ytcar-brave-v2-")) && !name.equals(keepName));
         if (stale != null) for (File file : stale) {
             try { file.delete(); } catch (Throwable ignored) {}
         }
