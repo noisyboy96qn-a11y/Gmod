@@ -294,8 +294,6 @@ public final class BraveAdblockBridge {
             }
             if (decision == null) {
                 long checkStartedNs = SystemClock.elapsedRealtimeNanos();
-                String httpMethod = request.getMethod();
-                if (httpMethod == null || httpMethod.isEmpty()) httpMethod = "GET";
                 decision = active.check(url, source, type, httpMethod);
                 long checkMs = (SystemClock.elapsedRealtimeNanos() - checkStartedNs) / 1_000_000L;
                 if (checkMs >= 12L) {
