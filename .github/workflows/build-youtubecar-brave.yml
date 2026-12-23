@@ -1,8 +1,8 @@
-name: Build YouTubeCar v18.14 - Brave Hybrid Skip Ads
+name: Build YouTubeCar v18.15 - Brave Skip Fast Click
 
 on:
   push:
-    branches: [feature/youtubecar-v18-14-brave-hybrid-skip-ads]
+    branches: [feature/youtubecar-v18-15-skip-button-fast-click]
     paths:
       - ".github/workflows/build-youtubecar-brave.yml"
       - "brave-adblock-host/**"
@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: youtubecar-v18-14-brave-hybrid-skip-ads
+  group: youtubecar-v18-15-skip-button-fast-click
   cancel-in-progress: false
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
       - name: Checkout isolated Brave experiment branch
         uses: actions/checkout@v4
         with:
-          ref: feature/youtubecar-v18-14-brave-hybrid-skip-ads
+          ref: feature/youtubecar-v18-15-skip-button-fast-click
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -196,23 +196,26 @@ jobs:
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           "$BT/aapt" dump badging dist/merged-unsigned.apk > dist/APK_BADGING.txt
           grep -F "package: name='com.ltdat.ytcar'" dist/APK_BADGING.txt
-          grep -F "versionCode='30'" dist/APK_BADGING.txt
-          grep -F "versionName='0.1.14'" dist/APK_BADGING.txt
+          grep -F "versionCode='31'" dist/APK_BADGING.txt
+          grep -F "versionName='0.1.15'" dist/APK_BADGING.txt
           grep -F "sdkVersion:'26'" dist/APK_BADGING.txt
           unzip -l dist/merged-unsigned.apk | grep -F "lib/arm64-v8a/libadblock_ffi.so"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/filter-list.txt"
           unzip -l dist/merged-unsigned.apk | grep -F "assets/adblock/youtube-document-start.js"
           grep -F "BraveAdblockBridge;->documentStartScript" decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali
-          for selector in "ytp-ad-skip-button" "ytp-ad-skip-button-modern" "ytp-skip-ad-button"; do
+          for selector in "ytp-ad-skip-button" "ytp-ad-skip-button-modern" "ytp-skip-ad-button" "Skip ad" "Bỏ qua quảng cáo"; do
             grep -Fq "$selector" decoded/assets/player-bridge.js || { echo "::error::Missing Skip Ads selector: $selector"; exit 1; }
           done
           grep -Fq "attachYoutubeAdObserver" decoded/assets/player-bridge.js
           grep -Fq "scheduleYoutubeAdSkip" decoded/assets/player-bridge.js
+          grep -Fq "return isAd;" decoded/assets/player-bridge.js
+          grep -Fq "runAdSkipPass, 160" decoded/assets/player-bridge.js
+          grep -Fq "characterData: true" decoded/assets/player-bridge.js
           if grep -Fq 'button[class*="skip"]' decoded/assets/player-bridge.js; then
             echo "::error::Unsafe generic Skip button selector remains"
             exit 1
           fi
-          echo "BRAVE_PRIMARY_AND_OPTIMIZED_SKIP_ADS_FALLBACK_STATIC_CHECKS_OK"
+          echo "BRAVE_AND_IMMEDIATE_SKIP_BUTTON_STATIC_CHECKS_OK"
       - name: Reuse the existing YouTubeCar signing key
         shell: bash
         env:
@@ -256,40 +259,40 @@ jobs:
             --ks-key-alias "$YT_CAR_SIGNING_KEY_ALIAS" \
             --ks-pass env:YT_CAR_SIGNING_STORE_PASSWORD \
             --key-pass env:YT_CAR_SIGNING_KEY_PASSWORD \
-            --out dist/YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk dist/aligned.apk
+            --out dist/YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk dist/aligned.apk
           "$BT/apksigner" verify --verbose --print-certs \
-            dist/YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk | tee dist/SIGNING_CERTIFICATE.txt
-          sha256sum dist/YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk > dist/SHA256SUMS.txt
+            dist/YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk | tee dist/SIGNING_CERTIFICATE.txt
+          sha256sum dist/YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk > dist/SHA256SUMS.txt
           cat > dist/INSTALL_NOTE.txt <<'EOF'
           Source: YoutubeCar-v17 (1).apk
           Package: com.ltdat.ytcar
-          Version: 0.1.14 / versionCode 30
-          Change: Hybrid ad removal. Brave adblock-rust remains the primary network/filter-list engine and the v18.10 DOCUMENT_START_SCRIPT response-pruner remains unchanged. The optimized in-player Skip Ads routine is restored as a fallback for ads that reach the player. A player-scoped MutationObserver watches only YouTube player subtree changes and skip-button state attributes; video media events trigger debounced retries, with no global 250 ms page polling. Only explicit YouTube ad-skip button selectors are clicked; click attempts are throttled, duration-seek fallback is rate-limited, and audio is restored after the ad if this routine muted it. Brave checks Googlevideo /initplayback XHRs against filter lists; ordinary /videoplayback media segments retain their playback fast-path.
+          Version: 0.1.15 / versionCode 31
+          Change: Hybrid ad removal. Brave adblock-rust remains the primary network/filter-list engine; the v18.10 DOCUMENT_START_SCRIPT response-pruner is unchanged. The in-player Skip Ads fallback now treats a visible skip control as evidence of an active ad even when the player root class is missing, supports desktop and Vietnamese/English aria-label controls, observes nested countdown text and disabled-state changes, and retries only while an ad is active (160 ms safety pass). It clicks as soon as the control is enabled, with a short per-player throttle; normal pages do not have a polling timer. Audio is restored after an ad if this routine muted it. Brave checks Googlevideo /initplayback XHRs against filter lists; ordinary /videoplayback media segments retain their playback fast-path.
           Preserved: existing WebView, Android Auto service and projection metadata, YouTube player controls, media session, bookmarks, voice, Waze integration, and the personal UI changes already in the Gmod branch.
           Filter lists: Brave Default Adblock Filters, Brave Default Privacy Filters, Brave First Party Adblock Filters, and Vietnamese website ad blocker; source details are included in FILTER_SOURCES.txt inside the APK assets and in the workflow artifact.
           Minimum Android version: 8.0 (API 26). Phone media unlock: removed only the non-car-host code path that forced the active tab into background mode after each media state report; this previously paused all HTML video/audio and blocked play commands on phones. Pausing inactive tabs, app deactivation, tab switching, and teardown behavior remain in place. Ad-blocking update: document-start response pruning removes YouTube playerAds, adPlacements, adSlots, adBreakHeartbeatParams and ad-slot/reel ad metadata from targeted YouTube JSON endpoints; request and scriptlet filtering use the current Brave/uBlock lists; YouTube enhancement cleanup is scheduled only when relevant interactive elements change; the YouTube player observer remains responsible for player mutations. Playback position/media-session refresh stays at 1 second only while a selected video is actively playing; paused/idle polling and background/hidden checks run at 5 seconds, with immediate refreshes on media events. Video scans run at most every 5 seconds as a safety net and immediately after relevant DOM changes. CookieManager.flush no longer blocks onPageFinished: page-finished calls are coalesced for 1.5 seconds on a dedicated daemon worker and app pause requests an immediate worker-thread flush. This preserves explicit cookie persistence without disk I/O on the UI thread. Duplicate Kotlin/runtime and Android framework classes are excluded; Brave initialization is prewarmed before page subresources; shouldInterceptRequest avoids all WebView method calls on its background thread; Googlevideo /videoplayback media segments alone remain on a playback fast-path; /initplayback XHR requests are checked by Brave; ytimg fast-path is restricted to known static assets and thumbnails; youtubei.googleapis.com fast-path is restricted to core player/next/browse endpoints; other YouTube infrastructure requests are evaluated by Brave; request types use Sec-Fetch-Dest, MIME, Accept, and file-extension hints; filter rules include Brave Default Adblock, Privacy, First Party, and Vietnamese regional lists; cosmetics queue until the engine is ready without repeated 250 ms UI polling; compiled Brave filters are cached on-device by filter-list SHA-256; request decisions use a bounded 1024-entry cache; startup requests do not wait for engine initialization; slow checks, exceptions, and important-rule blocks are logged. Auto Skip Ads is restored as the in-player fallback; use v18.10 as the rollback baseline.
           Installation: signed with the existing YTCar signing key; install as an update without uninstalling the previous personal build.
-          Test note: Hybrid experimental build. Verify pre-roll, mid-roll, skippable and unskippable ads, audio restoration, normal playback, live streams, autoplay, and Android Auto. Ad insertion and server-side delivery may still bypass both filters and the player fallback. If playback or page behavior regresses, roll back to v18.10.
+          Test note: Hybrid experimental build. Verify immediate skip-button click at the first enabled state, pre-roll, mid-roll, skippable and unskippable ads, audio restoration, normal playback, live streams, autoplay, and Android Auto. Ad insertion and server-side delivery may still bypass both filters and the player fallback. If playback or page behavior regresses, roll back to v18.10.
           EOF
           echo "APK_SIGNED_AND_VERIFIED"
       - name: Commit APK to the experimental branch
         shell: bash
         run: |
           set -euo pipefail
-          cp dist/YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk ./YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk
+          cp dist/YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk ./YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk
+          git add YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk
           if ! git diff --cached --quiet; then
-            git commit -m "Build YouTubeCar v18.14 Brave hybrid with Skip Ads fallback"
-            git push origin HEAD:feature/youtubecar-v18-14-brave-hybrid-skip-ads
+            git commit -m "Build YouTubeCar v18.15 Brave hybrid with Skip Ads fallback"
+            git push origin HEAD:feature/youtubecar-v18-15-skip-button-fast-click
           fi
       - name: Upload signed APK and diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads
+          name: YoutubeCar-v18.15-Brave-Skip-Fast-Click
           path: |
-            dist/YoutubeCar-v18.14-Brave-Hybrid-Skip-Ads.apk
+            dist/YoutubeCar-v18.15-Brave-Skip-Fast-Click.apk
             dist/INSTALL_NOTE.txt
             dist/SHA256SUMS.txt
             dist/SOURCE_SHA256SUMS.txt
