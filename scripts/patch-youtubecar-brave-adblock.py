@@ -510,7 +510,7 @@ def patch_player_bridge(root: Path) -> None:
         "characterData: true",
         "window.__YTCarHandleYoutubeAds = handleYoutubeAds;",
         "window.__YTCarHandleYoutubeAds",
-        "typeof adHandler !== 'function',
+        "typeof adHandler !== 'function'",
     ):
         if token not in script:
             fail(f"optimized Skip Ads fallback missing: {token}")
