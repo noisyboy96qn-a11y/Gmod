@@ -49,8 +49,8 @@ def patch_manifest(root: Path) -> None:
 
     # Version bump keeps this installable as an update when signed with the
     # existing YouTubeCar release key.
-    manifest.set(ANDROID + "versionCode", "33")
-    manifest.set(ANDROID + "versionName", "0.1.17")
+    manifest.set(ANDROID + "versionCode", "34")
+    manifest.set(ANDROID + "versionName", "0.1.18")
     # Keep the Android namespace prefix stable; ElementTree otherwise rewrites
     # android: attributes as ns0:, confusing downstream verification and tools.
     ET.register_namespace("android", ANDROID_NS)
@@ -662,7 +662,7 @@ def main() -> None:
         fail("minSdkVersion=26 verification failed")
     if 'android:extractNativeLibs="true"' not in manifest_text:
         fail("extractNativeLibs verification failed")
-    print("PATCH_OK: package preserved; version 0.1.17; phone media unlocked; Brave-first document-start ad filtering; Skip Ads disabled; adaptive performance optimizations retained")
+    print("PATCH_OK: package preserved; version 0.1.18; phone media unlocked; Brave-first document-start ad filtering; Skip Ads disabled; adaptive performance optimizations retained")
 
 
 if __name__ == "__main__":
