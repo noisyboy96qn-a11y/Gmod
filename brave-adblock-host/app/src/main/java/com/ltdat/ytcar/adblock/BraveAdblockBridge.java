@@ -128,7 +128,7 @@ public final class BraveAdblockBridge {
                         if (!expectedHash.matches("[0-9a-f]{64}")) {
                             throw new IllegalStateException("Brave filter-list SHA-256 asset is invalid");
                         }
-                        File cacheFile = new File(application.getCacheDir(), "ytcar-brave-v1-" + expectedHash + ".bin");
+                        File cacheFile = new File(application.getCacheDir(), "ytcar-brave-v2-adblock-0.13.11-" + expectedHash + ".bin");
                         candidate = AdblockEngine.create();
                         boolean cacheHit = cacheFile.isFile() && cacheFile.length() > 0
                                 && candidate.deserializeFrom(cacheFile);
@@ -284,7 +284,7 @@ public final class BraveAdblockBridge {
             String type = requestType(uri, accept, fetchDest);
             // Source matching depends on document origin, not per-video path/query.
             // This improves cache reuse across YouTube video navigations.
-            String cacheKey = type + "\n" + sourceOrigin(source) + "\n" + url;
+            String cacheKey = type + "\n" + source + "\n" + url;
             AdblockEngine.Decision decision;
             synchronized (DECISION_CACHE) {
                 decision = DECISION_CACHE.get(cacheKey);
@@ -535,23 +535,6 @@ public final class BraveAdblockBridge {
                 || host.toLowerCase(java.util.Locale.ROOT).endsWith("." + domain));
     }
 
-    private static String sourceOrigin(String source) {
-        try {
-            Uri uri = Uri.parse(source);
-            String scheme = uri.getScheme();
-            String host = uri.getHost();
-            if (scheme == null || host == null) return source;
-            scheme = scheme.toLowerCase(java.util.Locale.ROOT);
-            host = host.toLowerCase(java.util.Locale.ROOT);
-            int port = uri.getPort();
-            boolean defaultPort = port < 0 || ("https".equals(scheme) && port == 443)
-                    || ("http".equals(scheme) && port == 80);
-            return scheme + "://" + host + (defaultPort ? "" : ":" + port);
-        } catch (Throwable ignored) {
-            return source;
-        }
-    }
-
     private static String requestType(Uri uri, String accept, String fetchDest) {
         // YouTube's ad initplayback call is an XHR even though it lives on the
         // same CDN as normal video segments.
@@ -615,7 +598,7 @@ public final class BraveAdblockBridge {
 
     private static void pruneOldCaches(File directory, String keepName) {
         File[] stale = directory.listFiles((dir, name) ->
-                name.startsWith("ytcar-brave-v1-") && !name.equals(keepName));
+                (name.startsWith("ytcar-brave-v1-") || name.startsWith("ytcar-brave-v2-")) && !name.equals(keepName));
         if (stale != null) for (File file : stale) {
             try { file.delete(); } catch (Throwable ignored) {}
         }
