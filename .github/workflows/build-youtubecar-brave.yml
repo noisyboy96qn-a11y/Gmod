@@ -1,4 +1,4 @@
-name: Build YouTubeCar v18.16 - Brave Skip Fast Click
+name: Build YouTubeCar v18.16 - Brave Skip Handler Scope Fix
 
 on:
   push:
@@ -285,7 +285,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add YoutubeCar-v18.16-Brave-Skip-Scope-Fix.apk
           if ! git diff --cached --quiet; then
-            git commit -m "Build YouTubeCar v18.16 Brave hybrid with Skip Ads fallback"
+            git commit -m "Build YouTubeCar v18.16 Brave hybrid with Skip Ads handler scope fix"
             git push origin HEAD:feature/youtubecar-v18-16-skip-handler-scope-fix
           fi
       - name: Upload signed APK and diagnostics
