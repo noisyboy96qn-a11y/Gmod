@@ -368,6 +368,7 @@ def patch_player_bridge(root: Path) -> None:
         if (node.nodeType !== 1) return false;
         var selector = '.html5-video-player, video, [class*="ytp-ad"], [class*="ytp-skip"], button[aria-label*="Skip ad" i], button[aria-label*="Bỏ qua quảng cáo" i]';
         if (node.matches && node.matches(selector)) return true;
+        if (node.closest && node.closest(selector)) return true;
         return !!(node.querySelector && node.querySelector(selector));
       }
 
