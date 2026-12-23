@@ -4,7 +4,7 @@ on:
   push:
     branches: [feature/youtubecar-v18-18-brave-rust-01311-deep]
     paths:
-      - ".github/workflows/build-youtubecar-v18-17-brave-only.yml"
+      - ".github/workflows/build-youtubecar-v18-18-brave-rust-deep.yml"
       - ".github/workflows/build-youtubecar-brave.yml"
       - "brave-adblock-host/**"
       - "scripts/patch-youtubecar-brave-adblock.py"
@@ -74,6 +74,10 @@ jobs:
           test -s brave-adblock-host/app/src/main/jniLibs/armeabi-v7a/libadblock_ffi.so
           readelf -Ws brave-adblock-host/app/src/main/jniLibs/arm64-v8a/libadblock_ffi.so | grep -F 'Java_org_mlm_adblock_AdblockEngine_nativeCreate' | tee dist/BRAVE_NATIVE_EXPORTS.txt
           echo "BRAVE_AAR_CLASSES_ASSETS_AND_NATIVE_ABIS_EXTRACTED"
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Rebuild native Brave engine with adblock-rust 0.13.11
         shell: bash
         run: |
@@ -96,6 +100,7 @@ jobs:
           cargo update -p adblock --precise 0.13.11
           cargo tree -i adblock --locked | tee "$GITHUB_WORKSPACE/dist/ADBLOCK_RUST_DEPENDENCY.txt"
           grep -F 'adblock v0.13.11' "$GITHUB_WORKSPACE/dist/ADBLOCK_RUST_DEPENDENCY.txt"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cargo ndk -t arm64-v8a -t armeabi-v7a -o "$GITHUB_WORKSPACE/dist/native-libs" build --release --locked
           for abi in arm64-v8a armeabi-v7a; do
             test -s "$GITHUB_WORKSPACE/dist/native-libs/$abi/libadblock_ffi.so"
