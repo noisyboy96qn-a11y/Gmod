@@ -12,6 +12,7 @@ import android.webkit.WebView;
 import org.json.JSONObject;
 import org.mlm.adblock.AdblockEngine;
 
+import java.lang.ref.WeakReference;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -40,12 +41,18 @@ public final class BraveAdblockBridge {
         t.setDaemon(true);
         return t;
     });
+    private static final ExecutorService COSMETICS = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "YTCar-BraveCosmetics");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static final Map<WebView, String> PAGE_URLS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<WebView, String> PENDING_COSMETICS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicLong CHECKED = new AtomicLong();
+    private static final AtomicLong CACHE_HITS = new AtomicLong();
     private static final AtomicLong BLOCKED = new AtomicLong();
     private static final AtomicLong FAILED_OPEN = new AtomicLong();
     private static final AtomicLong FAST_ALLOWED = new AtomicLong();
@@ -57,10 +64,19 @@ public final class BraveAdblockBridge {
                     return size() > 1024;
                 }
             });
+    private static final Map<String, AdblockEngine.Cosmetics> COSMETIC_CACHE =
+            Collections.synchronizedMap(new LinkedHashMap<String, AdblockEngine.Cosmetics>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AdblockEngine.Cosmetics> eldest) {
+                    return size() > 32;
+                }
+            });
 
     private static volatile Context appContext;
     private static volatile AdblockEngine engine;
     private static volatile String YOUTUBE_SCRIPTLETS = "";
+    private static volatile String YOUTUBE_BOOTSTRAP_SCRIPT;
+    private static volatile String YOUTUBE_DOCUMENT_START_SCRIPT;
     private static volatile boolean started;
     private static volatile long lastInitAttemptMs;
     private static volatile CountDownLatch initDone = new CountDownLatch(0);
@@ -168,7 +184,21 @@ public final class BraveAdblockBridge {
                             }
                         }
                         YOUTUBE_SCRIPTLETS = scriptlets.toString();
-                        Log.i(TAG, "BRAVE_DOCUMENT_SCRIPTLETS_READY chars=" + YOUTUBE_SCRIPTLETS.length());
+                        String bootstrap = read(application, "adblock/youtube-document-start.js");
+                        YOUTUBE_BOOTSTRAP_SCRIPT = bootstrap;
+                        String documentScript = bootstrap;
+                        if (!bootstrap.isEmpty() && !YOUTUBE_SCRIPTLETS.isEmpty()
+                                && bootstrap.length() + YOUTUBE_SCRIPTLETS.length() <= 524288) {
+                            documentScript = bootstrap
+                                    + "\n;(function(){try{"
+                                    + "if(window.__YTCarBraveScriptletsInjected)return;"
+                                    + YOUTUBE_SCRIPTLETS
+                                    + "\nwindow.__YTCarBraveScriptletsInjected=true;"
+                                    + "}catch(e){}})();";
+                        }
+                        YOUTUBE_DOCUMENT_START_SCRIPT = documentScript;
+                        Log.i(TAG, "BRAVE_DOCUMENT_SCRIPTLETS_READY chars=" + YOUTUBE_SCRIPTLETS.length()
+                                + " documentStartBytes=" + documentScript.length());
 
                         engine = candidate;
                         candidate = null;
@@ -252,7 +282,9 @@ public final class BraveAdblockBridge {
             }
 
             String type = requestType(uri, accept, fetchDest);
-            String cacheKey = type + "\n" + source + "\n" + url;
+            // Source matching depends on document origin, not per-video path/query.
+            // This improves cache reuse across YouTube video navigations.
+            String cacheKey = type + "\n" + sourceOrigin(source) + "\n" + url;
             AdblockEngine.Decision decision;
             synchronized (DECISION_CACHE) {
                 decision = DECISION_CACHE.get(cacheKey);
@@ -268,6 +300,8 @@ public final class BraveAdblockBridge {
                 synchronized (DECISION_CACHE) {
                     DECISION_CACHE.put(cacheKey, decision);
                 }
+            } else {
+                CACHE_HITS.incrementAndGet();
             }
             long checked = CHECKED.incrementAndGet();
             if (decision.exception) {
@@ -311,6 +345,7 @@ public final class BraveAdblockBridge {
 
             if (checked % 250 == 0) {
                 Log.i(TAG, "BRAVE_STATS checked=" + checked
+                        + " cacheHits=" + CACHE_HITS.get()
                         + " blocked=" + BLOCKED.get()
                         + " failOpen=" + FAILED_OPEN.get()
                         + " fastAllowed=" + FAST_ALLOWED.get()
@@ -339,26 +374,17 @@ public final class BraveAdblockBridge {
             appContext = application;
             ensureInit(application);
 
-            String bootstrap = read(application, "adblock/youtube-document-start.js");
-            if (bootstrap.trim().isEmpty()) return "";
-            String scriptlets = YOUTUBE_SCRIPTLETS;
-            if (scriptlets == null || scriptlets.isEmpty()) {
-                Log.i(TAG, "BRAVE_DOCUMENT_START_READY bootstrapOnly bytes=" + bootstrap.length());
-                return bootstrap;
-            }
-            if (bootstrap.length() + scriptlets.length() > 524288) {
-                Log.w(TAG, "YouTube document-start payload exceeded limit; using bootstrap only");
-                return bootstrap;
-            }
+            String ready = YOUTUBE_DOCUMENT_START_SCRIPT;
+            if (ready != null) return ready;
 
-            String combined = bootstrap
-                    + "\n;(function(){try{"
-                    + "if(window.__YTCarBraveScriptletsInjected)return;"
-                    + scriptlets
-                    + "\nwindow.__YTCarBraveScriptletsInjected=true;"
-                    + "}catch(e){}})();";
-            Log.i(TAG, "BRAVE_DOCUMENT_START_READY scriptlets=true bytes=" + combined.length());
-            return combined;
+            String bootstrap = YOUTUBE_BOOTSTRAP_SCRIPT;
+            if (bootstrap == null) {
+                bootstrap = read(application, "adblock/youtube-document-start.js");
+                YOUTUBE_BOOTSTRAP_SCRIPT = bootstrap;
+            }
+            if (bootstrap.trim().isEmpty()) return "";
+            Log.i(TAG, "BRAVE_DOCUMENT_START_READY bootstrapOnly bytes=" + bootstrap.length());
+            return bootstrap;
         } catch (Throwable error) {
             Log.w(TAG, "Unable to load YouTube document-start filter; fail open", error);
             return "";
@@ -377,70 +403,81 @@ public final class BraveAdblockBridge {
         dispatchPendingCosmetics(view);
     }
 
-    // Queue cosmetics until the compiled engine is ready. This avoids repeated
-    // 250 ms UI-thread timers during cold start.
+    // Generate cosmetic rules off the WebView UI thread and cache by page URL.
     private static void dispatchPendingCosmetics(WebView view) {
         if (view == null || engine == null) return;
         String page;
         synchronized (PENDING_COSMETICS) {
             page = PENDING_COSMETICS.remove(view);
         }
-        if (page != null) view.post(() -> injectCosmeticsNow(view, page));
+        if (page == null) return;
+
+        WeakReference<WebView> viewRef = new WeakReference<>(view);
+        try {
+            COSMETICS.execute(() -> {
+                AdblockEngine active = engine;
+                if (active == null) return;
+
+                AdblockEngine.Cosmetics cosmetics;
+                synchronized (COSMETIC_CACHE) {
+                    cosmetics = COSMETIC_CACHE.get(page);
+                }
+                if (cosmetics == null) {
+                    cosmetics = active.cosmetics(page);
+                    if (cosmetics != null) {
+                        synchronized (COSMETIC_CACHE) {
+                            COSMETIC_CACHE.put(page, cosmetics);
+                        }
+                    }
+                }
+                if (cosmetics == null) return;
+
+                String css = cosmetics.css == null ? "" : cosmetics.css;
+                String js = cosmetics.js == null ? "" : cosmetics.js;
+                if (css.isEmpty() && js.isEmpty()) return;
+
+                StringBuilder code = new StringBuilder("(function(){try{");
+                if (!css.isEmpty()) {
+                    code.append("var id='ytcar-brave-adblock-style';")
+                        .append("var s=document.getElementById(id);")
+                        .append("if(!s){s=document.createElement('style');s.id=id;")
+                        .append("(document.head||document.documentElement).appendChild(s);}")
+                        .append("s.textContent=").append(JSONObject.quote(css)).append(";");
+                }
+                if (!js.isEmpty()) {
+                    code.append("if(!window.__YTCarBraveScriptletsInjected){try{")
+                        .append("\n").append(js).append("\n")
+                        .append("window.__YTCarBraveScriptletsInjected=true;}catch(e){}}");
+                }
+                code.append("}catch(e){}})();");
+                String injection = code.toString();
+
+                WebView target = viewRef.get();
+                if (target == null) return;
+                target.post(() -> {
+                    String current;
+                    synchronized (PAGE_URLS) {
+                        current = PAGE_URLS.get(target);
+                    }
+                    if (page.equals(current)) {
+                        target.evaluateJavascript(injection, null);
+                        Log.d(TAG, "BRAVE_COSMETICS_INJECTED");
+                    }
+                });
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to schedule Brave cosmetics", error);
+        }
     }
 
     private static void flushPendingCosmetics() {
         Map<WebView, String> pending = new HashMap<>();
         synchronized (PENDING_COSMETICS) {
             pending.putAll(PENDING_COSMETICS);
-            PENDING_COSMETICS.clear();
         }
         for (Map.Entry<WebView, String> entry : pending.entrySet()) {
             WebView view = entry.getKey();
-            String page = entry.getValue();
-            if (view != null && page != null) {
-                view.post(() -> injectCosmeticsNow(view, page));
-            }
-        }
-    }
-
-    private static void injectCosmeticsNow(WebView view, String page) {
-        if (view == null || page == null) return;
-        AdblockEngine active = engine;
-        if (active == null) return;
-
-        String current;
-        synchronized (PAGE_URLS) {
-            current = PAGE_URLS.get(view);
-        }
-        if (current != null && !current.equals(page)) return;
-
-        try {
-            AdblockEngine.Cosmetics cosmetics = active.cosmetics(page);
-            if (cosmetics == null) return;
-            String css = cosmetics.css == null ? "" : cosmetics.css;
-            String js = cosmetics.js == null ? "" : cosmetics.js;
-            if (css.getBytes(StandardCharsets.UTF_8).length > 262144
-                    || js.getBytes(StandardCharsets.UTF_8).length > 262144) return;
-            if (css.isEmpty() && js.isEmpty()) return;
-
-            StringBuilder code = new StringBuilder("(function(){try{");
-            if (!css.isEmpty()) {
-                code.append("var id='ytcar-brave-adblock-style';")
-                    .append("var s=document.getElementById(id);")
-                    .append("if(!s){s=document.createElement('style');s.id=id;")
-                    .append("(document.head||document.documentElement).appendChild(s);}")
-                    .append("s.textContent=").append(JSONObject.quote(css)).append(";");
-            }
-            if (!js.isEmpty()) {
-                code.append("if(!window.__YTCarBraveScriptletsInjected){try{")
-                    .append("\n").append(js).append("\n")
-                    .append("window.__YTCarBraveScriptletsInjected=true;}catch(e){}}");
-            }
-            code.append("}catch(e){}})();");
-            view.evaluateJavascript(code.toString(), null);
-            Log.d(TAG, "BRAVE_COSMETICS_INJECTED");
-        } catch (Throwable error) {
-            Log.w(TAG, "Cosmetic injection failed open", error);
+            if (view != null) dispatchPendingCosmetics(view);
         }
     }
 
@@ -496,6 +533,23 @@ public final class BraveAdblockBridge {
     private static boolean host(String host, String domain) {
         return host != null && (host.equalsIgnoreCase(domain)
                 || host.toLowerCase(java.util.Locale.ROOT).endsWith("." + domain));
+    }
+
+    private static String sourceOrigin(String source) {
+        try {
+            Uri uri = Uri.parse(source);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) return source;
+            scheme = scheme.toLowerCase(java.util.Locale.ROOT);
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            int port = uri.getPort();
+            boolean defaultPort = port < 0 || ("https".equals(scheme) && port == 443)
+                    || ("http".equals(scheme) && port == 80);
+            return scheme + "://" + host + (defaultPort ? "" : ":" + port);
+        } catch (Throwable ignored) {
+            return source;
+        }
     }
 
     private static String requestType(Uri uri, String accept, String fetchDest) {
